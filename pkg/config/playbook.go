@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,9 @@ import (
 )
 
 //go:generate moq -out mocks/secrets.go -pkg mocks -skip-ensure -fmt goimports . SecretsProvider
+
+// remote commands use the directory unquoted in a shell and as is in sftp, so it has to mean the same in both
+var sshTempDirRe = regexp.MustCompile(`^/[\p{L}\p{M}\p{N}/._+@:-]*$`)
 
 // PlayBook defines the top-level config object
 type PlayBook struct {
@@ -727,8 +731,13 @@ func (p *PlayBook) loadInventory(loc string) (*InventoryData, error) {
 // - all tasks have unique names and no empty names
 // - all commands have a single type set
 // - the target set is not called "all"
+// - ssh_temp is an absolute path with no special characters
 // Returns an error if any of these conditions are not met.
 func (p *PlayBook) checkConfig() error {
+
+	if dir := p.sshTempDir(); !sshTempDirRe.MatchString(dir) {
+		return fmt.Errorf("ssh_temp %q is not an absolute path of letters, digits and : / . _ - + @", dir)
+	}
 
 	for _, t := range p.Tasks {
 		if t.Name == "" {

@@ -371,7 +371,7 @@ func Test_execCmd(t *testing.T) {
 		}
 	})
 
-	t.Run("download with sudo through a temp dir with pattern characters", func(t *testing.T) {
+	t.Run("download with sudo through a temp dir with special characters", func(t *testing.T) {
 		_, err := sess.Run(ctx, "sudo sh -c 'mkdir -p /srv/pat && echo one > /srv/pat/a.key && echo two > /srv/pat/b.key'", nil)
 		require.NoError(t, err)
 		defer sess.Run(ctx, "sudo rm -rf /srv/pat", nil)
@@ -383,6 +383,11 @@ func Test_execCmd(t *testing.T) {
 			{name: "brackets", src: "/srv/pat/a.key", tmpDir: "/tmp/backup[prod]", err: `temporary directory "/tmp/backup[prod]"`},
 			{name: "brackets, glob", src: "/srv/pat/*.key", tmpDir: "/tmp/backup[prod]", err: `temporary directory "/tmp/backup[prod]"`},
 			{name: "backslash", src: "/srv/pat/a.key", tmpDir: `/tmp/back\up`, err: `temporary directory "/tmp/back\\up"`},
+			{name: "variable", src: "/srv/pat/a.key", tmpDir: "$HOME/tmp", err: `temporary directory "$HOME/tmp"`},
+			{name: "variable, glob", src: "/srv/pat/*.key", tmpDir: "/home/$USER", err: `temporary directory "/home/$USER"`},
+			{name: "backtick", src: "/srv/pat/a.key", tmpDir: "/tmp/`id -u`", err: "temporary directory \"/tmp/`id -u`\""},
+			{name: "newline", src: "/srv/pat/a.key", tmpDir: "/tmp/a\nb", err: `temporary directory "/tmp/a\nb"`},
+			{name: "carriage return", src: "/srv/pat/a.key", tmpDir: "/tmp/a\rb", err: `temporary directory "/tmp/a\rb"`},
 			{name: "star and question mark, glob", src: "/srv/pat/*.key", tmpDir: "/tmp/st*r?", want: []string{"a.key", "b.key"}},
 		}
 		for _, tt := range tbl {
