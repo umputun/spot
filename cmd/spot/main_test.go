@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/user"
@@ -417,6 +418,28 @@ func Test_runGen_goTmplFile(t *testing.T) {
 			assert.Equal(t, exp, string(res), "expected output")
 		})
 	}
+}
+
+func Test_setupLogMasksLongestSecretFirst(t *testing.T) {
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stdout = w
+	defer func() {
+		os.Stdout = oldStdout
+		setupLog(true)
+	}()
+
+	secs := []string{"prod-db", "prod-db-Xk29!zz"}
+	setupLog(true, secs...)
+	log.Printf("[INFO] value is prod-db-Xk29!zz and prod-db")
+	require.NoError(t, w.Close())
+
+	out, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), "Xk29!zz")
+	assert.Contains(t, string(out), "and ****")
+	assert.Equal(t, []string{"prod-db", "prod-db-Xk29!zz"}, secs, "input is not reordered")
 }
 
 func TestMakeRunnerTempDir(t *testing.T) {

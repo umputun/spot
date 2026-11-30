@@ -319,6 +319,8 @@ func TestMaskSecrets(t *testing.T) {
 		{"password. with period", []string{"password."}, "**** with period"},
 		{"special!characters@in#password", []string{"special!characters@in#password"}, "****"},
 		{"token321.", []string{"token321."}, "****"},
+		{"one secret prefix of another: prod-db-Xk29!zz prod-db", []string{"prod-db", "prod-db-Xk29!zz"},
+			"one secret prefix of another: **** ****"},
 		// test case from the issue where the script is shown with secrets
 		{"secret=\"token321.\"; secret_special=\"password123#\"; echo \"${secret} ${secret_special}\"",
 			[]string{"token321.", "password123#"}, "secret=\"****\"; secret_special=\"****\"; echo \"${secret} ${secret_special}\""},
