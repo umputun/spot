@@ -468,9 +468,6 @@ func TestMakeRunnerTempDir(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.opts.SSHTempDir == "" && tt.playbook.SSHTempDir != "" {
-				tt.opts.SSHTempDir = tt.playbook.SSHTempDir
-			}
 			r, err := makeRunner(tt.opts, tt.playbook)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantTmpDir, r.SSHTempDir)

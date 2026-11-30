@@ -424,6 +424,11 @@ func makeRunner(opts options, pbook *config.PlayBook) (*runner.Process, error) {
 		connector = connector.WithAgentForwarding()
 	}
 
+	sshTempDir := opts.SSHTempDir
+	if sshTempDir == "" {
+		sshTempDir = pbook.SSHTempDir
+	}
+
 	r := runner.Process{
 		Concurrency: opts.Concurrent,
 		Connector:   connector,
@@ -436,7 +441,7 @@ func makeRunner(opts options, pbook *config.PlayBook) (*runner.Process, error) {
 		Dry:         opts.Dry,
 		Local:       opts.Local,
 		SSHShell:    opts.SSHShell,
-		SSHTempDir:  opts.SSHTempDir,
+		SSHTempDir:  sshTempDir,
 	}
 	log.Printf("[DEBUG] runner created: concurrency:%d, connector: %s, ssh_shell:%q, verbose:%v, dry:%v, only:%v, skip:%v",
 		r.Concurrency, r.Connector, r.SSHShell, r.Verbose, r.Dry, r.Only, r.Skip)
