@@ -54,7 +54,7 @@ func NewInternalProvider(conn string, key []byte) (*InternalProvider, error) {
 	if err != nil {
 		return nil, err
 	}
-	log.Printf("[INFO] secrets provider: using %s database, type: %s", conn, dbt)
+	log.Printf("[INFO] secrets provider: using %s database", dbt) // conn may carry a password
 	return &InternalProvider{db: db, dbType: dbt, key: key}, nil
 }
 
