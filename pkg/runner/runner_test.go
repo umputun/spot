@@ -911,6 +911,7 @@ func TestProcess_onErrorKeepsErrorTextOutOfShell(t *testing.T) {
 		{"no quotes, separator", "echo ${SPOT_ERROR} > OUT", "x;touch PWN", "x touch PWN\n"},
 		{"no quotes, newline", "echo ${SPOT_ERROR} > OUT", "x\ntouch PWN", "x touch PWN\n"},
 		{"multiline on_error", "true\nprintf %s '${SPOT_ERROR}' > OUT", "a'\ntouch PWN\n'b", "a  touch PWN  b"},
+		{"non-ascii text", "printf %s '{SPOT_ERROR}' > OUT", "can't copy /srv/отчёты/résumé.csv", "can t copy /srv/отчёты/résumé.csv"},
 		{"variable reference in the text", "printf %s '{SPOT_ERROR}' > OUT", "{FOO} $FOO", " FOO   FOO"},
 	}
 	for _, tt := range tbl {
@@ -929,6 +930,71 @@ func TestProcess_onErrorKeepsErrorTextOutOfShell(t *testing.T) {
 			res, err := os.ReadFile(out)
 			require.NoError(t, err, "on_error has to run")
 			assert.Equal(t, strings.ReplaceAll(tt.expected, "PWN", pwn), string(res))
+		})
+	}
+}
+
+func TestProcess_RunWithPlaybookTempDir(t *testing.T) {
+	ctx := context.Background()
+	testingHostAndPort, teardown := startTestContainer(t)
+	defer teardown()
+
+	pbFile := filepath.Join(t.TempDir(), "spot.yml")
+	require.NoError(t, os.WriteFile(pbFile, []byte(`
+user: test
+ssh_temp: /tmp/playbook-temp
+targets:
+  default: {hosts: [{host: "localhost", name: "local"}]}
+tasks:
+  - name: t1
+    commands:
+      - name: remote
+        script: |
+          REMOTE_DIR=$(dirname "$0")
+          true
+        register: [REMOTE_DIR]
+      - name: local
+        script: |
+          LOCAL_DIR=$(dirname "$0")
+          true
+        register: [LOCAL_DIR]
+        options: {local: true}
+`), 0o600))
+	conf, err := config.New(pbFile, nil, nil)
+	require.NoError(t, err)
+	logs := executor.MakeLogs(false, false, nil)
+	connector, err := executor.NewConnector("testdata/test_ssh_key", time.Second*10, logs)
+	require.NoError(t, err)
+	p := Process{Concurrency: 1, Connector: connector, Playbook: conf, Logs: logs}
+
+	res, err := p.Run(ctx, "t1", testingHostAndPort)
+	require.NoError(t, err)
+	assert.Regexp(t, "^/tmp/playbook-temp/", res.Registered["REMOTE_DIR"])
+	assert.NotEmpty(t, res.Registered["LOCAL_DIR"])
+	assert.NotContains(t, res.Registered["LOCAL_DIR"], "playbook-temp")
+}
+
+func TestProcess_tempDir(t *testing.T) {
+	tbl := []struct {
+		name            string
+		flag            string
+		cmdDir          string
+		local, allLocal bool
+		expected        string
+	}{
+		{name: "nothing set"},
+		{name: "playbook, remote command", cmdDir: "/var/spot", expected: "/var/spot"},
+		{name: "playbook, local command", cmdDir: "/var/spot", local: true},
+		{name: "playbook, local mode", cmdDir: "/var/spot", allLocal: true},
+		{name: "flag over playbook", flag: "/flag", cmdDir: "/var/spot", expected: "/flag"},
+		{name: "flag, local command", flag: "/flag", cmdDir: "/var/spot", local: true, expected: "/flag"},
+		{name: "flag, local mode", flag: "/flag", cmdDir: "/var/spot", allLocal: true, expected: "/flag"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			p := Process{SSHTempDir: tt.flag, Local: tt.allLocal}
+			cmd := config.Cmd{SSHTempDir: tt.cmdDir, Options: config.CmdOptions{Local: tt.local}}
+			assert.Equal(t, tt.expected, p.tempDir(cmd))
 		})
 	}
 }

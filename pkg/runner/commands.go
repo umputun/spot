@@ -69,8 +69,8 @@ const tmpRemoteDirPrefix = "/tmp/.spot-" // this is a directory on remote host t
 
 // Script executes a script command on a target host. It can be a single line or multiline script,
 // this part is translated by the prepScript function.
-// If sudo option is set, it will execute the script with sudo. If output contains variables as "setvar foo=bar",
-// it will return the variables as map.
+// If sudo option is set, it will execute the script with sudo. Output lines "setvar foo=bar" are returned as
+// a map for the names the script exports or registers, other names are ignored.
 func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 	cond, err := ec.checkCondition(ctx)
 	if err != nil {
@@ -138,8 +138,7 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 	// the output may carry setvar lines from any text the script prints, so only declared names are accepted
 	declared := make(map[string]bool)
 	for _, name := range slices.Concat(ec.cmd.ExportedNames(), ec.cmd.Register) {
-		declared[name] = true
-		declared[tmpl.apply(name)] = true
+		declared[tmpl.apply(name)] = true // the script is templated as a whole, so it prints resolved names only
 	}
 	for _, line := range out {
 		if !isSetVarLine(line) { // the executor already filtered, this keeps the loop correct on its own
@@ -920,8 +919,9 @@ func (tm *templater) apply(inp string) string {
 func (ec *execCmd) uniqueTmp(defaultPrefix string) string {
 	prefix := defaultPrefix
 	if ec.sshTmpDir != "" {
-		_, last := filepath.Split(defaultPrefix) // get the last part of the path from default
-		prefix = filepath.Join(ec.sshTmpDir, last)
+		_, last := path.Split(defaultPrefix) // get the last part of the path from default
+		// not using filepath.Join to keep the linux slash
+		prefix = path.Join(ec.sshTmpDir, last)
 	}
 	rndInt := func() int64 {
 		var randomInt int64

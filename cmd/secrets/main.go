@@ -65,6 +65,7 @@ func main() {
 
 	if err := run(p, opts); err != nil {
 		log.Printf("[WARN] %v", err)
+		exitFunc(1)
 	}
 }
 

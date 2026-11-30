@@ -233,7 +233,7 @@ func (p *Process) runTaskOnHost(ctx context.Context, tsk *config.Task, hostAddr,
 		stCmd := time.Now()
 
 		ec := execCmd{cmd: cmd, hostAddr: hostAddr, hostName: hostName, tsk: &activeTask, exec: remote,
-			verbose: p.Verbose, verbose2: p.Verbose2, sshShell: p.SSHShell, sshTmpDir: p.SSHTempDir, onExit: cmd.OnExit}
+			verbose: p.Verbose, verbose2: p.Verbose2, sshShell: p.SSHShell, sshTmpDir: p.tempDir(cmd), onExit: cmd.OnExit}
 		ec = p.pickCmdExecutor(cmd, ec, hostAddr, hostName) // pick executor on dry run or local command
 
 		repHostAddr, repHostName := ec.hostAddr, ec.hostName
@@ -407,7 +407,7 @@ func (p *Process) onError(ctx context.Context, err error) {
 	ec = p.pickCmdExecutor(ec.cmd, ec, "localhost", ec.hostName) // pick executor for local command
 	tmpl := templater{
 		hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name,
-		err: errors.New(shellInert(execErr.Error())), env: execErr.exec.cmd.Environment,
+		err: errors.New(p.shellInert(execErr.Error())), env: execErr.exec.cmd.Environment,
 	}
 	ec.cmd.Script = tmpl.apply(ec.cmd.Script)
 	if _, err = ec.Script(ctx); err != nil {
@@ -415,11 +415,21 @@ func (p *Process) onError(ctx context.Context, err error) {
 	}
 }
 
-var shellActiveRe = regexp.MustCompile(`[^a-zA-Z0-9 _.,:/@%+=-]`)
+var shellActiveRe = regexp.MustCompile(`[^\p{L}\p{M}\p{N} _.,:/@%+=-]`)
 
-// shellInert replaces everything a shell could act on with spaces. Error text goes into on_error
-// commands with any quoting around it, and parts of it come from the remote host.
-func shellInert(s string) string { return shellActiveRe.ReplaceAllString(s, " ") }
+// shellInert replaces quotes and everything else a shell could act on with spaces, so error text, partly
+// coming from the remote host, can't run commands whatever quoting the on_error command has around it.
+// Unquoted text still splits into words, and a word starting with a dash is an option.
+func (p *Process) shellInert(s string) string { return shellActiveRe.ReplaceAllString(s, " ") }
+
+// tempDir returns the directory for temporary files of the command, empty for the default one.
+// ssh_temp of the playbook is a remote directory, so local commands don't get it.
+func (p *Process) tempDir(cmd config.Cmd) string {
+	if p.SSHTempDir != "" || p.Local || cmd.Options.Local {
+		return p.SSHTempDir
+	}
+	return cmd.SSHTempDir
+}
 
 func (p *Process) anyRemoteCommand(tsk *config.Task) bool {
 	for _, cmd := range tsk.Commands {

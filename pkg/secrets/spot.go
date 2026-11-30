@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/url"
 	"strings"
 
 	_ "github.com/go-sql-driver/mysql" // mysql driver loaded here
@@ -52,6 +53,10 @@ func NewInternalProvider(conn string, key []byte) (*InternalProvider, error) {
 	}
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS spot_secrets (skey VARCHAR(255) PRIMARY KEY, sval TEXT);`)
 	if err != nil {
+		if urlErr := (*url.Error)(nil); errors.As(err, &urlErr) {
+			// the error has the whole url and its reason has parts of the password, so neither is wrapped
+			return nil, fmt.Errorf("can't parse %s connection string", dbt)
+		}
 		return nil, err
 	}
 	log.Printf("[INFO] secrets provider: using %s database", dbt) // conn may carry a password

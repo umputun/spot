@@ -466,7 +466,7 @@ func TestMakeRunnerTempDir(t *testing.T) {
 			playbook: &config.PlayBook{
 				SSHTempDir: "/tmp/custom/playbook",
 			},
-			wantTmpDir: "/tmp/custom/playbook",
+			wantTmpDir: "",
 		},
 		{
 			name: "no temp dir",

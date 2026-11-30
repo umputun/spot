@@ -67,6 +67,13 @@ func TestNewInternalProvider_ConnectionStringNotLogged(t *testing.T) {
 	assert.NotContains(t, buf.String(), "conn-marker")
 }
 
+func TestNewInternalProvider_MalformedConnectionNotPrinted(t *testing.T) {
+	for _, conn := range []string{"postgres://spot:p%ss@db:5432/spot", "postgres://spot:pa/ss@db:5432/spot"} {
+		_, err := NewInternalProvider(conn, []byte("key"))
+		require.EqualError(t, err, "can't parse postgres connection string")
+	}
+}
+
 func TestInternalProvider(t *testing.T) {
 	ctx := context.Background()
 

@@ -355,7 +355,7 @@ func Test_execCmd(t *testing.T) {
 				if !strings.Contains(src, "*") {
 					dst = filepath.Join(dst, "a.key")
 				}
-				ec := execCmd{exec: spy, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{
+				ec := execCmd{exec: spy, tsk: &config.Task{Name: "test"}, sshTmpDir: "/tmp/custom-pull/dir", cmd: config.Cmd{
 					Copy:    config.CopyInternal{Source: src, Dest: dst, Direction: "pull"},
 					Options: config.CmdOptions{Sudo: true}}}
 				_, err := ec.Copy(ctx)
@@ -369,6 +369,17 @@ func Test_execCmd(t *testing.T) {
 				assert.Equal(t, "one\n", string(content))
 			})
 		}
+	})
+
+	t.Run("failed download with sudo leaves nothing staged", func(t *testing.T) {
+		ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, sshTmpDir: "/tmp/failed-pull", cmd: config.Cmd{
+			Copy:    config.CopyInternal{Source: "/srv/no-such-file", Dest: t.TempDir(), Direction: "pull"},
+			Options: config.CmdOptions{Sudo: true}}}
+		_, err := ec.Copy(ctx)
+		require.ErrorContains(t, err, "can't prepare file for download")
+		out, err := sess.Run(ctx, "ls -A /tmp/failed-pull", nil)
+		require.NoError(t, err)
+		assert.Empty(t, out)
 	})
 
 	t.Run("copy with invalid direction", func(t *testing.T) {
@@ -1707,6 +1718,12 @@ func Test_execCmd_ScriptAcceptsDeclaredVarsOnly(t *testing.T) {
 			vars: map[string]string{"VER": "1"}, registered: map[string]string{"VER": "1"}},
 		{name: "templated register name", cmd: config.Cmd{Script: "true", Register: []string{"VER_{SPOT_REMOTE_NAME}"}},
 			out:  []string{"setvar VER_h1=1"},
+			vars: map[string]string{"VER_h1": "1"}, registered: map[string]string{"VER_h1": "1"}},
+		{name: "unresolved export name", cmd: config.Cmd{Script: "export VER_{SPOT_REMOTE_NAME}=1\ncat /tmp/app.log"},
+			out:  []string{"setvar VER_{SPOT_REMOTE_NAME}=$(id)", "setvar VER_h1=1"},
+			vars: map[string]string{"VER_h1": "1"}, registered: map[string]string{}},
+		{name: "unresolved register name", cmd: config.Cmd{Script: "cat /tmp/app.log", Register: []string{"VER_{SPOT_REMOTE_NAME}"}},
+			out:  []string{"setvar VER_{SPOT_REMOTE_NAME}=$(id)", "setvar VER_h1=1"},
 			vars: map[string]string{"VER_h1": "1"}, registered: map[string]string{"VER_h1": "1"}},
 		{name: "templated export name", cmd: config.Cmd{Script: "export VER_{SPOT_REMOTE_NAME}=1"},
 			out:  []string{"setvar VER_h1=1"},
