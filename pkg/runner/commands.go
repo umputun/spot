@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -133,6 +134,12 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 	// this part done inside exec.scriptFile function.
 	resp.vars = make(map[string]string)       // all variables set by the script, used for the next commands in the same task
 	resp.registered = make(map[string]string) // only variables that are registered used for the next tasks too
+	// the output may carry setvar lines from any text the script prints, so only declared names are accepted
+	declared := make(map[string]bool)
+	for _, name := range slices.Concat(ec.cmd.ExportedNames(), ec.cmd.Register) {
+		declared[name] = true
+		declared[tmpl.apply(name)] = true
+	}
 	for _, line := range out {
 		if !isSetVarLine(line) { // the executor already filtered, this keeps the loop correct on its own
 			continue
@@ -156,6 +163,11 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 		} else {
 			key = keyPart
 			singleQuoted = false
+		}
+
+		if !declared[key] {
+			log.Printf("[DEBUG] ignore undeclared variable %q in the output of %q", key, ec.cmd.Name)
+			continue
 		}
 
 		// for single-quoted values, add a marker prefix
