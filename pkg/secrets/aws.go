@@ -39,5 +39,8 @@ func (p *AWSSecretsProvider) Get(key string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("error reading aws secret for %q: %w", key, err)
 	}
+	if result.SecretString == nil {
+		return "", fmt.Errorf("aws secret %q has no string value, binary secrets are not supported", key)
+	}
 	return *result.SecretString, nil
 }
