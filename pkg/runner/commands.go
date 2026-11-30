@@ -12,6 +12,7 @@ import (
 	mr "math/rand"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -315,6 +316,20 @@ func (ec *execCmd) copyPull(ctx context.Context, src, dst string) (resp execCmdR
 	tmpRemoteDir := ec.uniqueTmp("/tmp/.spot-download-")
 	resp.details = fmt.Sprintf(" {copy: %s <- %s, direction: pull, sudo: true}", dst, src)
 
+	// the directory belongs to the ssh user and is closed to everyone else, so the files made readable
+	// for the download inside it stay private. mkdir without -p fails on an existing directory
+	mkdirCmd := fmt.Sprintf("mkdir -p %q && mkdir -m 700 %q", path.Dir(tmpRemoteDir), tmpRemoteDir)
+	if _, err := ec.exec.Run(ctx, mkdirCmd, discardOutput); err != nil {
+		return resp, ec.errorFmt("can't create temporary directory on %s: %w", ec.hostAddr, err)
+	}
+	// cleanup function to remove temp directory on remote
+	defer func() {
+		cleanCmd := ec.wrapWithSudo(fmt.Sprintf("rm -rf %q", tmpRemoteDir))
+		if _, e := ec.exec.Run(ctx, cleanCmd, discardOutput); e != nil {
+			log.Printf("[WARN] can't remove temporary directory %q on %s: %v", tmpRemoteDir, ec.hostAddr, e)
+		}
+	}()
+
 	// check if source contains glob pattern
 	hasGlob := strings.ContainsAny(src, "*?[")
 
@@ -325,8 +340,9 @@ func (ec *execCmd) copyPull(ctx context.Context, src, dst string) (resp execCmdR
 		// for glob patterns: don't quote source to allow shell expansion, copy all to temp dir
 		// the destination should be just the directory, not include the glob pattern
 		// use -L to dereference symlinks - relative symlinks become dangling when copied to /tmp
-		cpCmd = fmt.Sprintf("mkdir -p %q && cp -rL %s %q && chmod -R +r %q",
-			tmpRemoteDir, src, tmpRemoteDir, tmpRemoteDir)
+		// the recursive chmod also opens the directory itself, so its mode is set back
+		cpCmd = fmt.Sprintf("cp -rL %s %q && chmod -R +r %q && chmod 700 %q",
+			src, tmpRemoteDir, tmpRemoteDir, tmpRemoteDir)
 		// download entire temp directory content
 		// not using path.Join to keep the linux slash
 		downloadSrc = tmpRemoteDir + "/*"
@@ -335,8 +351,7 @@ func (ec *execCmd) copyPull(ctx context.Context, src, dst string) (resp execCmdR
 		// not using filepath.Join to keep the linux slash
 		// use -L to dereference symlinks - relative symlinks become dangling when copied to /tmp
 		tmpSrc := tmpRemoteDir + "/" + filepath.Base(src)
-		cpCmd = fmt.Sprintf("mkdir -p %q && cp -rL %q %q && chmod -R +r %q",
-			tmpRemoteDir, src, tmpSrc, tmpSrc)
+		cpCmd = fmt.Sprintf("cp -rL %q %q && chmod -R +r %q", src, tmpSrc, tmpSrc)
 		downloadSrc = tmpSrc
 	}
 
@@ -345,14 +360,6 @@ func (ec *execCmd) copyPull(ctx context.Context, src, dst string) (resp execCmdR
 	if _, err := ec.exec.Run(ctx, sudoCmd, discardOutput); err != nil {
 		return resp, ec.errorFmt("can't prepare file for download with sudo on %s: %w", ec.hostAddr, err)
 	}
-
-	// cleanup function to remove temp directory on remote
-	defer func() {
-		cleanCmd := ec.wrapWithSudo(fmt.Sprintf("rm -rf %q", tmpRemoteDir))
-		if _, e := ec.exec.Run(ctx, cleanCmd, discardOutput); e != nil {
-			log.Printf("[WARN] can't remove temporary directory %q on %s: %v", tmpRemoteDir, ec.hostAddr, e)
-		}
-	}()
 
 	// download from temp location (no sudo needed now)
 	opts := &executor.UpDownOpts{

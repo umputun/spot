@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -325,6 +326,49 @@ func Test_execCmd(t *testing.T) {
 		content, err := os.ReadFile(tmpFile)
 		require.NoError(t, err)
 		assert.Contains(t, string(content), "real-os-content")
+	})
+
+	t.Run("download with sudo keeps staged files private", func(t *testing.T) {
+		_, err := sess.Run(ctx, "sudo sh -c 'mkdir -p /srv/priv/sub && echo one > /srv/priv/a.key && echo two > /srv/priv/b.key && "+
+			"chmod 600 /srv/priv/*.key && chown -R root:root /srv/priv'", nil)
+		require.NoError(t, err)
+		defer sess.Run(ctx, "sudo rm -rf /srv/priv", nil)
+
+		for _, src := range []string{"/srv/priv/a.key", "/srv/priv/*.key"} {
+			t.Run(src, func(t *testing.T) {
+				var staged []string
+				spy := &mocks.InterfaceMock{
+					RunFunc:    sess.Run,
+					DeleteFunc: sess.Delete,
+					DownloadFunc: func(ctx context.Context, remote, local string, opts *executor.UpDownOpts) error {
+						out, e := sess.Run(ctx, fmt.Sprintf("stat -c '%%a %%U' %s", filepath.Dir(remote)), nil)
+						require.NoError(t, e)
+						staged = append(staged, out...)
+						out, e = sess.Run(ctx, fmt.Sprintf("sudo -u nobody sh -c 'cat %[1]s/a.key 2>/dev/null || echo denied'",
+							filepath.Dir(remote)), nil)
+						require.NoError(t, e)
+						staged = append(staged, out...)
+						return sess.Download(ctx, remote, local, opts)
+					},
+				}
+				dst := t.TempDir()
+				if !strings.Contains(src, "*") {
+					dst = filepath.Join(dst, "a.key")
+				}
+				ec := execCmd{exec: spy, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{
+					Copy:    config.CopyInternal{Source: src, Dest: dst, Direction: "pull"},
+					Options: config.CmdOptions{Sudo: true}}}
+				_, err := ec.Copy(ctx)
+				require.NoError(t, err)
+				assert.Equal(t, []string{"700 test", "denied"}, staged)
+				if strings.Contains(src, "*") {
+					dst = filepath.Join(dst, "a.key")
+				}
+				content, err := os.ReadFile(dst)
+				require.NoError(t, err)
+				assert.Equal(t, "one\n", string(content))
+			})
+		}
 	})
 
 	t.Run("copy with invalid direction", func(t *testing.T) {
