@@ -42,8 +42,12 @@ func NewAnsibleVaultProvider(vaultPath, secret string) (*AnsibleVaultProvider, e
 
 // Get decrypted data from ansible-vault file
 func (p *AnsibleVaultProvider) Get(key string) (string, error) {
-	if keyValue, ok := p.data[key]; ok {
-		return fmt.Sprintf("%v", keyValue), nil
+	keyValue, ok := p.data[key]
+	if !ok {
+		return "", fmt.Errorf("not found key: %v", key)
 	}
-	return "", fmt.Errorf("not found key: %v", key)
+	if keyValue == nil {
+		return "", fmt.Errorf("no value for key: %v", key)
+	}
+	return fmt.Sprintf("%v", keyValue), nil
 }

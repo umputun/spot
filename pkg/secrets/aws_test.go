@@ -22,6 +22,9 @@ func TestAWSSecretsProvider_Get(t *testing.T) {
 				res := "test-secret"
 				return &secretsmanager.GetSecretValueOutput{SecretString: &res}, nil
 			}
+			if *params.SecretId == "binary" {
+				return &secretsmanager.GetSecretValueOutput{SecretBinary: []byte("binary-data")}, nil
+			}
 			return nil, errors.New("error 123")
 		},
 	}
@@ -37,5 +40,10 @@ func TestAWSSecretsProvider_Get(t *testing.T) {
 	t.Run("secret not found", func(t *testing.T) {
 		_, err := a.Get("key2")
 		require.EqualError(t, err, "error reading aws secret for \"key2\": error 123")
+	})
+
+	t.Run("binary secret", func(t *testing.T) {
+		_, err := a.Get("binary")
+		require.EqualError(t, err, "aws secret \"binary\" has no string value, binary secrets are not supported")
 	})
 }

@@ -23,6 +23,22 @@ func TestAnsibleVaultProvider_Get(t *testing.T) {
 		_, err := p.Get("secret-2")
 		require.EqualError(t, err, "not found key: secret-2")
 	})
+
+	t.Run("null value", func(t *testing.T) {
+		p := &AnsibleVaultProvider{data: map[string]any{"empty": nil}}
+		_, err := p.Get("empty")
+		require.EqualError(t, err, "no value for key: empty")
+	})
+
+	t.Run("non-string values", func(t *testing.T) {
+		p := &AnsibleVaultProvider{data: map[string]any{"num": 0, "flag": false}}
+		num, err := p.Get("num")
+		require.NoError(t, err)
+		assert.Equal(t, "0", num)
+		flag, err := p.Get("flag")
+		require.NoError(t, err)
+		assert.Equal(t, "false", flag)
+	})
 }
 
 func TestAnsibleVaultProvider_Create(t *testing.T) {
