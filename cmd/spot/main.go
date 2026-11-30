@@ -419,7 +419,7 @@ func makePlaybook(opts options, inventory string) (*config.PlayBook, []string, e
 
 func makeRunner(opts options, pbook *config.PlayBook) (*runner.Process, error) {
 	key := ""
-	if !opts.Local { // local mode never connects over ssh, so it needs no key
+	if needsSSHKey(opts, pbook) {
 		var err error
 		if key, err = sshKey(opts.SSHAgent, opts.SSHKey, pbook); err != nil {
 			return nil, fmt.Errorf("can't get ssh key: %w", err)
@@ -468,6 +468,29 @@ func makeRunner(opts options, pbook *config.PlayBook) (*runner.Process, error) {
 		r.Concurrency, r.Connector, r.SSHShell, r.Verbose, r.Dry, r.Only, r.Skip)
 
 	return &r, nil
+}
+
+// needsSSHKey reports whether the run can connect over ssh. local mode, --gen and a playbook made
+// only of local commands never do. an ad-hoc command counts as remote, its task is built after the
+// runner, and it runs ahead of --gen in run.
+func needsSSHKey(opts options, pbook *config.PlayBook) bool {
+	if opts.Local {
+		return false
+	}
+	if opts.PositionalArgs.AdHocCmd != "" {
+		return true
+	}
+	if opts.GenEnable {
+		return false
+	}
+	for _, tsk := range pbook.Tasks {
+		for _, cmd := range tsk.Commands {
+			if !cmd.Options.Local {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func runTaskForTarget(ctx context.Context, r *runner.Process, taskName, targetName string) error {
@@ -556,7 +579,8 @@ func expandPath(path string) (string, error) {
 	return path, nil
 }
 
-// setAdHocSSH updates playbook with ssh user and key from cli the os
+// setAdHocSSH sets the playbook's ssh user to the current os user when none is given in cli.
+// the key is not set here, makeRunner resolves it before this runs.
 func setAdHocSSH(opts options, pbook *config.PlayBook) (*config.PlayBook, error) {
 	if opts.SSHUser == "" {
 		u, err := userProvider.Current()
@@ -564,13 +588,6 @@ func setAdHocSSH(opts options, pbook *config.PlayBook) (*config.PlayBook, error)
 			return nil, fmt.Errorf("can't get current user: %w", err)
 		}
 		pbook.User = u.Username
-	}
-	if opts.SSHKey == "" {
-		u, err := userProvider.Current()
-		if err != nil {
-			return nil, fmt.Errorf("can't get current user: %w", err)
-		}
-		pbook.SSHKey = filepath.Join(u.HomeDir, ".ssh", "id_rsa")
 	}
 	return pbook, nil
 }
