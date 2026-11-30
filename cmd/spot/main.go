@@ -11,7 +11,6 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -634,8 +633,6 @@ func setupLog(dbg bool, secs ...string) {
 	}
 	logOpts = append(logOpts, lgr.Map(colorizer))
 	if len(secs) > 0 {
-		// longest first, so a secret that is a part of a longer one doesn't leave the rest of it visible
-		secs = slices.SortedStableFunc(slices.Values(secs), func(a, b string) int { return len(b) - len(a) })
 		logOpts = append(logOpts, lgr.Secret(secs...))
 	}
 	lgr.SetupStdLogger(logOpts...)

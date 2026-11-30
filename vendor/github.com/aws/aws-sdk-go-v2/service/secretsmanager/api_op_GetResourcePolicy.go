@@ -4,6 +4,8 @@ package secretsmanager
 
 import (
 	"context"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/schemas"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -50,7 +52,27 @@ type GetResourcePolicyInput struct {
 	// This member is required.
 	SecretId *string
 
+	// The name of the resource policy to retrieve. If you don't specify this field,
+	// Secrets Manager uses default . If you specify a name other than default and no
+	// policy with that name exists, the operation returns a ResourceNotFoundException .
+	PolicyName *string
+
 	noSmithyDocumentSerde
+}
+
+func (v *GetResourcePolicyInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetResourcePolicyRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetResourcePolicyInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.PolicyName != nil {
+		s.WriteString(schemas.GetResourcePolicyRequest_PolicyName, *v.PolicyName)
+	}
+	if v.SecretId != nil {
+		s.WriteString(schemas.GetResourcePolicyRequest_SecretId, *v.SecretId)
+	}
 }
 
 type GetResourcePolicyOutput struct {
@@ -60,6 +82,10 @@ type GetResourcePolicyOutput struct {
 
 	// The name of the secret that the resource-based policy was retrieved for.
 	Name *string
+
+	// The name of the resource policy. If you didn't specify PolicyName in the
+	// request, this is default .
+	PolicyName *string
 
 	// A JSON-formatted string that contains the permissions policy attached to the
 	// secret. For more information about permissions policies, see [Authentication and access control for Secrets Manager].
@@ -73,19 +99,53 @@ type GetResourcePolicyOutput struct {
 	noSmithyDocumentSerde
 }
 
+func (v *GetResourcePolicyOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.GetResourcePolicyResponse)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *GetResourcePolicyOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ARN != nil {
+		s.WriteString(schemas.GetResourcePolicyResponse_ARN, *v.ARN)
+	}
+	if v.Name != nil {
+		s.WriteString(schemas.GetResourcePolicyResponse_Name, *v.Name)
+	}
+	if v.PolicyName != nil {
+		s.WriteString(schemas.GetResourcePolicyResponse_PolicyName, *v.PolicyName)
+	}
+	if v.ResourcePolicy != nil {
+		s.WriteString(schemas.GetResourcePolicyResponse_ResourcePolicy, *v.ResourcePolicy)
+	}
+}
+func (v *GetResourcePolicyOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.GetResourcePolicyResponse, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.GetResourcePolicyResponse_ARN:
+			v.ARN = new(string)
+			return d.ReadString(schemas.GetResourcePolicyResponse_ARN, v.ARN)
+		case schemas.GetResourcePolicyResponse_Name:
+			v.Name = new(string)
+			return d.ReadString(schemas.GetResourcePolicyResponse_Name, v.Name)
+		case schemas.GetResourcePolicyResponse_PolicyName:
+			v.PolicyName = new(string)
+			return d.ReadString(schemas.GetResourcePolicyResponse_PolicyName, v.PolicyName)
+		case schemas.GetResourcePolicyResponse_ResourcePolicy:
+			v.ResourcePolicy = new(string)
+			return d.ReadString(schemas.GetResourcePolicyResponse_ResourcePolicy, v.ResourcePolicy)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationGetResourcePolicyMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsAwsjson11_serializeOpGetResourcePolicy{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetResourcePolicy, schemas.GetResourcePolicyRequest, schemas.GetResourcePolicyResponse)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsAwsjson11_deserializeOpGetResourcePolicy{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.GetResourcePolicy, schemas.GetResourcePolicyRequest, schemas.GetResourcePolicyResponse), output: &GetResourcePolicyOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
-	if err = addComputeContentLength(stack); err != nil {
-		return err
-	}
 	if err = addResolveEndpointMiddleware(stack, options); err != nil {
 		return err
 	}
