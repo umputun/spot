@@ -371,6 +371,43 @@ func Test_execCmd(t *testing.T) {
 		}
 	})
 
+	t.Run("download with sudo through a temp dir with pattern characters", func(t *testing.T) {
+		_, err := sess.Run(ctx, "sudo sh -c 'mkdir -p /srv/pat && echo one > /srv/pat/a.key && echo two > /srv/pat/b.key'", nil)
+		require.NoError(t, err)
+		defer sess.Run(ctx, "sudo rm -rf /srv/pat", nil)
+
+		tbl := []struct {
+			name, src, tmpDir, err string
+			want                   []string
+		}{
+			{name: "brackets", src: "/srv/pat/a.key", tmpDir: "/tmp/backup[prod]", err: `temporary directory "/tmp/backup[prod]"`},
+			{name: "brackets, glob", src: "/srv/pat/*.key", tmpDir: "/tmp/backup[prod]", err: `temporary directory "/tmp/backup[prod]"`},
+			{name: "backslash", src: "/srv/pat/a.key", tmpDir: `/tmp/back\up`, err: `temporary directory "/tmp/back\\up"`},
+			{name: "star and question mark, glob", src: "/srv/pat/*.key", tmpDir: "/tmp/st*r?", want: []string{"a.key", "b.key"}},
+		}
+		for _, tt := range tbl {
+			t.Run(tt.name, func(t *testing.T) {
+				dir := t.TempDir()
+				ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, sshTmpDir: tt.tmpDir, cmd: config.Cmd{
+					Copy:    config.CopyInternal{Source: tt.src, Dest: dir, Direction: "pull"},
+					Options: config.CmdOptions{Sudo: true}}}
+				_, err := ec.Copy(ctx)
+				if tt.err != "" {
+					require.ErrorContains(t, err, tt.err)
+					return
+				}
+				require.NoError(t, err)
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				var got []string
+				for _, e := range entries {
+					got = append(got, e.Name())
+				}
+				assert.Equal(t, tt.want, got)
+			})
+		}
+	})
+
 	t.Run("failed download with sudo leaves nothing staged", func(t *testing.T) {
 		ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, sshTmpDir: "/tmp/failed-pull", cmd: config.Cmd{
 			Copy:    config.CopyInternal{Source: "/srv/no-such-file", Dest: t.TempDir(), Direction: "pull"},

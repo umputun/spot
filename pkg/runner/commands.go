@@ -312,6 +312,11 @@ func (ec *execCmd) copyPull(ctx context.Context, src, dst string) (resp execCmdR
 	}
 
 	// sudo handling for download - copy to temp on remote with sudo, then download
+	// download takes the staged path as a glob pattern, so with these characters it would find nothing and not fail
+	if strings.ContainsAny(ec.sshTmpDir, `[\`) {
+		return resp, ec.errorFmt("can't download with sudo from %s, temporary directory %q has [ or \\ in it",
+			ec.hostAddr, ec.sshTmpDir)
+	}
 	tmpRemoteDir := ec.uniqueTmp("/tmp/.spot-download-")
 	resp.details = fmt.Sprintf(" {copy: %s <- %s, direction: pull, sudo: true}", dst, src)
 
