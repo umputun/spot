@@ -406,14 +406,20 @@ func (p *Process) onError(ctx context.Context, err error) {
 
 	ec = p.pickCmdExecutor(ec.cmd, ec, "localhost", ec.hostName) // pick executor for local command
 	tmpl := templater{
-		hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, err: execErr,
-		env: execErr.exec.cmd.Environment,
+		hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name,
+		err: errors.New(shellInert(execErr.Error())), env: execErr.exec.cmd.Environment,
 	}
 	ec.cmd.Script = tmpl.apply(ec.cmd.Script)
 	if _, err = ec.Script(ctx); err != nil {
 		log.Printf("[WARN] can't run on-error command for %q, %q: %v", ec.cmd.Name, ec.cmd.Script, err)
 	}
 }
+
+var shellActiveRe = regexp.MustCompile(`[^a-zA-Z0-9 _.,:/@%+=-]`)
+
+// shellInert replaces everything a shell could act on with spaces. Error text goes into on_error
+// commands with any quoting around it, and parts of it come from the remote host.
+func shellInert(s string) string { return shellActiveRe.ReplaceAllString(s, " ") }
 
 func (p *Process) anyRemoteCommand(tsk *config.Task) bool {
 	for _, cmd := range tsk.Commands {

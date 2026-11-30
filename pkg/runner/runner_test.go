@@ -3,10 +3,12 @@ package runner
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -893,6 +895,42 @@ func TestProcess_RunFailed_WithOnError(t *testing.T) {
 		assert.Contains(t, buf.String(), "[WARN]")
 		assert.Contains(t, buf.String(), `can't run on-error command for "failed_task_with_bad_onerror", "exit 1"`)
 	})
+}
+
+func TestProcess_onErrorKeepsErrorTextOutOfShell(t *testing.T) {
+	logs := executor.MakeLogs(false, false, nil)
+	tbl := []struct {
+		name, onError, errText, expected string
+	}{
+		{"single quotes, apostrophe in the text", "printf %s 'failed - $SPOT_ERROR' > OUT",
+			"can't run script on h1:22", "failed - can t run script on h1:22"},
+		{"single quotes, closing payload", "printf %s 'failed - $SPOT_ERROR' > OUT",
+			"x'; touch PWN; echo 'y", "failed - x   touch PWN  echo  y"},
+		{"double quotes, substitution", `printf %s "failed - {SPOT_ERROR}" > OUT`,
+			"x $(touch PWN) `touch PWN` \" y", "failed - x   touch PWN   touch PWN    y"},
+		{"no quotes, separator", "echo ${SPOT_ERROR} > OUT", "x;touch PWN", "x touch PWN\n"},
+		{"no quotes, newline", "echo ${SPOT_ERROR} > OUT", "x\ntouch PWN", "x touch PWN\n"},
+		{"multiline on_error", "true\nprintf %s '${SPOT_ERROR}' > OUT", "a'\ntouch PWN\n'b", "a  touch PWN  b"},
+		{"variable reference in the text", "printf %s '{SPOT_ERROR}' > OUT", "{FOO} $FOO", " FOO   FOO"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			out, pwn := filepath.Join(dir, "out"), filepath.Join(dir, "pwn")
+			tsk := &config.Task{Name: "task1", OnError: strings.ReplaceAll(tt.onError, "OUT", out)}
+			execErr := &execCmdErr{err: errors.New(strings.ReplaceAll(tt.errText, "PWN", pwn)),
+				exec: execCmd{tsk: tsk, hostAddr: "h1:22", hostName: "h1",
+					cmd: config.Cmd{Environment: map[string]string{"FOO": "foo-value"}}}}
+
+			p := Process{Logs: logs}
+			p.onError(context.Background(), execErr)
+
+			assert.NoFileExists(t, pwn)
+			res, err := os.ReadFile(out)
+			require.NoError(t, err, "on_error has to run")
+			assert.Equal(t, strings.ReplaceAll(tt.expected, "PWN", pwn), string(res))
+		})
+	}
 }
 
 func TestProcess_RunFailedErrIgnored(t *testing.T) {

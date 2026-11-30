@@ -195,7 +195,7 @@ targets:
 tasks:
   - name: deploy-things
     tags: ["deploy"]                                          # tags for task filtering via -n flag
-    on_error: "curl -s localhost:8080/error?msg={SPOT_ERROR}" # call hook on error
+    on_error: "curl -s -G localhost:8080/error --data-urlencode 'msg={SPOT_ERROR}'" # call hook on error
     commands:
       - name: wait
         script: sleep 5s
@@ -377,7 +377,7 @@ tasks:
 
 Each task consists of a list of commands that will be executed on the remote host(s). The task can also define the following optional fields:
 
-- `on_error`: specifies the command to execute on the local host (the one running the `spot` command) in case of an error. The command can use the `{SPOT_ERROR}` variable to access the last error message. Example: `on_error: "curl -s localhost:8080/error?msg={SPOT_ERROR}"`
+- `on_error`: specifies the command to execute on the local host (the one running the `spot` command) in case of an error. The command can use the `{SPOT_ERROR}` variable to access the last error message. Example: `on_error: "curl -s -G localhost:8080/error --data-urlencode 'msg={SPOT_ERROR}'"`
 - `user`: specifies the SSH user to use when connecting to remote hosts. Overrides the user defined in the top section of the playbook file for the specified task.
 - `targets` - list of target names, groups, tags, or host addresses to execute the task on. Command line `-t` flag can be used to override this field. The `targets` field may include variables. For more details see [Dynamic targets](#dynamic-targets) section.
 - `tags` - list of tags for task filtering. When using `-n` flag, spot first tries to match an exact task name; if no match is found, it treats the value as a tag and runs all tasks with that tag in playbook order. Example: `tags: ["deploy", "prod"]`
@@ -580,7 +580,7 @@ The same options can be set for the whole task as well. In this case, the option
 ```yaml
   - name: deploy-things
     tags: ["deploy"]                                          # tags for task filtering via -n flag
-    on_error: "curl -s localhost:8080/error?msg={SPOT_ERROR}" # call hook on error
+    on_error: "curl -s -G localhost:8080/error --data-urlencode 'msg={SPOT_ERROR}'" # call hook on error
     options: {ignore_errors: true, no_auto: true, only_on: [host1, host2]}
     commands:
       - name: wait
@@ -1031,7 +1031,7 @@ Spot supports runtime variables that can be used in the playbook file. The follo
 - `{SPOT_REMOTE_USER}`: The remote username.
 - `{SPOT_COMMAND}`: The command name.
 - `{SPOT_TASK}`: The task name.
-- `{SPOT_ERROR}`: The error message, if any.
+- `{SPOT_ERROR}`: The error message, if any. Characters with a special meaning for the shell, such as quotes, `$` and `;`, are replaced with spaces. Quote the variable to pass the message as a single argument.
 
 Variables can be used in the following places: `script`, `copy`, `sync`, `delete`, `wait` and `env`, for example:
 
