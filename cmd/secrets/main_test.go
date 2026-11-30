@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -152,6 +153,24 @@ func TestSpotSecrets_ListWithAndWithoutPrefix(t *testing.T) {
 			assert.Equal(t, tc.wantOutput, output)
 		})
 	}
+}
+
+func TestSpotSecrets_EmptyKeyRejected(t *testing.T) {
+	dbFile := filepath.Join(t.TempDir(), "test.db")
+	stdin, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	defer stdin.Close()
+	oldStdin := os.Stdin
+	os.Stdin = stdin
+	defer func() { os.Stdin = oldStdin }()
+
+	var opts options
+	p := flags.NewParser(&opts, flags.PassDoubleDash)
+	_, err = p.ParseArgs([]string{"--conn", dbFile, "set", "key1", "value1"})
+	require.NoError(t, err)
+	opts.Key = "" // SPOT_SECRETS_KEY may be set in the environment
+	require.EqualError(t, run(p, opts), "secrets key can't be empty")
+	assert.NoFileExists(t, dbFile)
 }
 
 func TestMainFunc(t *testing.T) {
