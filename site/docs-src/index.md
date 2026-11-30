@@ -154,6 +154,8 @@ Spot supports the following command-line options:
 - `--dbg`: Enables debug mode, providing even more detailed output and error messages during the task execution and diagnostic messages.
 - `-h` `--help`: Displays the help message, listing all available command-line options.
 
+**Security Note**: Spot does not verify SSH host keys: it connects to a host presenting any key and does not read `known_hosts`. Use it over networks where hosts can't be impersonated.
+
 ## Basic Concepts
 
 - **Playbook** is a YAML or TOML file that defines a list of tasks to be executed on one or more target hosts. Each task consists of a series of commands that can be executed on the target hosts. Playbooks can be used to automate deployment and configuration management tasks.
