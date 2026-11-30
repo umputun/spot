@@ -673,7 +673,7 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 	case appendLine != "":
 		operation = "append"
 		// first check if the pattern exists in the file
-		checkCmd := fmt.Sprintf("grep -q '%s' %s", singleQuoted(match), file)
+		checkCmd := fmt.Sprintf("grep -q -e '%s' %s", singleQuoted(match), file)
 		checkCmd = ec.wrapWithSudo(checkCmd)
 		if _, err := ec.exec.Run(ctx, checkCmd, discardOutput); err == nil {
 			// pattern found, skip

@@ -1230,6 +1230,24 @@ func Test_execLine(t *testing.T) {
 		assert.Equal(t, []string{"first", "alias ll='ls -l'"}, out)
 	})
 
+	t.Run("line command append with a match starting with a dash adds the line once", func(t *testing.T) {
+		testFile := "/tmp/test_line_append_dash.txt"
+		_, err := sess.Run(ctx, fmt.Sprintf("printf -- '-Xms256m\\n-Xmx512m\\n' > %s", testFile), nil)
+		require.NoError(t, err)
+		defer sess.Run(ctx, fmt.Sprintf("rm -f %s", testFile), nil)
+
+		for range 2 {
+			add := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Name: "append",
+				Line: config.LineInternal{File: testFile, Match: "-Xmx", Append: "-Xmx512m"}}}
+			_, err = add.Line(ctx)
+			require.NoError(t, err)
+		}
+
+		out, err := sess.Run(ctx, fmt.Sprintf("cat %s", testFile), nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"-Xms256m", "-Xmx512m"}, out)
+	})
+
 	t.Run("line command append to a file without a final newline", func(t *testing.T) {
 		testFile := "/tmp/test_line_append_noeol.txt"
 		_, err := sess.Run(ctx, fmt.Sprintf("printf 'port=1\\nname=a' > %s", testFile), nil)
