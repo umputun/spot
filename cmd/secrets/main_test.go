@@ -5,6 +5,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -150,6 +151,50 @@ func TestSpotSecrets_ListWithAndWithoutPrefix(t *testing.T) {
 			_, _ = io.Copy(&buf, r)
 			output := buf.String()
 			assert.Equal(t, tc.wantOutput, output)
+		})
+	}
+}
+
+func TestSpotSecrets_EmptyKeyRejected(t *testing.T) {
+	dbFile := filepath.Join(t.TempDir(), "test.db")
+	stdin, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	defer stdin.Close()
+	oldStdin := os.Stdin
+	os.Stdin = stdin
+	defer func() { os.Stdin = oldStdin }()
+
+	var opts options
+	p := flags.NewParser(&opts, flags.PassDoubleDash)
+	_, err = p.ParseArgs([]string{"--conn", dbFile, "set", "key1", "value1"})
+	require.NoError(t, err)
+	opts.Key = "" // SPOT_SECRETS_KEY may be set in the environment
+	require.EqualError(t, run(p, opts), "secrets key can't be empty")
+	assert.NoFileExists(t, dbFile)
+}
+
+func TestMainFunc_ExitCode(t *testing.T) {
+	conn := filepath.Join(t.TempDir(), "test.db")
+	oldArgs := os.Args
+	defer func() { os.Args, exitFunc = oldArgs, os.Exit }()
+
+	tbl := []struct {
+		name string
+		args []string
+		code int
+	}{
+		{name: "set", args: []string{"--key=k", "--conn=" + conn, "set", "key1", "value1"}, code: 0},
+		{name: "get", args: []string{"--key=k", "--conn=" + conn, "get", "key1"}, code: 0},
+		{name: "get missing", args: []string{"--key=k", "--conn=" + conn, "get", "key2"}, code: 1},
+		{name: "unsupported database", args: []string{"--key=k", "--conn=bad://db", "get", "key1"}, code: 1},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			code := 0
+			exitFunc = func(c int) { code = c }
+			os.Args = append([]string{"spot-secrets"}, tt.args...)
+			main()
+			assert.Equal(t, tt.code, code)
 		})
 	}
 }

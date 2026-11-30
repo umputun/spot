@@ -97,7 +97,7 @@ tasks:
   - name: deploy-app               # task name (required, must be unique)
     user: deploy-user              # override user for this task
     targets: ["prod", "staging"]   # target override (supports variables)
-    on_error: "curl -s localhost/error?msg={SPOT_ERROR}"  # error hook (local)
+    on_error: "curl -s -G localhost/error --data-urlencode 'msg={SPOT_ERROR}'"  # error hook (local)
     options:                       # task-level options (apply to all commands)
       sudo: true
       secrets: [db_password]

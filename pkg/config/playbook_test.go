@@ -1001,6 +1001,67 @@ func TestPlayBook_Import_Error(t *testing.T) {
 	}
 }
 
+func TestPlayBook_checkConfigSSHTempDir(t *testing.T) {
+	tbl := []struct {
+		dir   string
+		valid bool
+	}{
+		{"", true},
+		{"/tmp", true},
+		{"/", true},
+		{"/var/tmp/spot-1.2_x+y@z:0", true},
+		{"/srv/отчёты", true},
+		{"/tmp/Deploy Staging", false},
+		{"/tmp/backup[prod]", false},
+		{"$HOME/tmp", false},
+		{"/home/$USER/tmp", false},
+		{"~/tmp", false},
+		{"tmp", false},
+		{"-foo", false},
+		{"a=b/tmp", false},
+		{"/tmp/a;b", false},
+		{"/tmp/a&b", false},
+		{"/tmp/a'b", false},
+		{"/tmp/(a)", false},
+		{"/tmp/st*r", false},
+		{"/tmp/`id`", false},
+		{`/tmp/a\b`, false},
+		{"/tmp/a\n", false},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.dir, func(t *testing.T) {
+			tasks := []Task{{Name: "task1", Commands: []Cmd{{Script: "echo 1"}}}}
+			for _, pb := range []PlayBook{
+				{SSHTempDir: tt.dir, Tasks: tasks},
+				{overrides: &Overrides{SSHTempDir: tt.dir}, Tasks: tasks},
+			} {
+				err := pb.checkConfig()
+				if tt.valid {
+					require.NoError(t, err)
+					continue
+				}
+				require.ErrorContains(t, err, fmt.Sprintf("ssh_temp %q", tt.dir))
+			}
+		})
+	}
+}
+
+func TestNew_RejectsUnusableSSHTempDir(t *testing.T) {
+	tbl := []struct{ name, file, body string }{
+		{"full yaml", "spot.yml", "ssh_temp: ~/tmp\ntasks: [{name: t1, commands: [{script: echo 1}]}]\n"},
+		{"simple yaml", "spot.yml", "ssh_temp: ~/tmp\ntargets: [h1]\ntask: [{script: echo 1}]\n"},
+		{"simple toml", "spot.toml", "ssh_temp = '~/tmp'\ntargets = ['h1']\n[[task]]\nscript = 'echo 1'\n"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			fname := filepath.Join(t.TempDir(), tt.file)
+			require.NoError(t, os.WriteFile(fname, []byte(tt.body), 0o600))
+			_, err := New(fname, nil, nil)
+			require.ErrorContains(t, err, `ssh_temp "~/tmp"`)
+		})
+	}
+}
+
 func TestPlayBook_SSHTempDir(t *testing.T) {
 	tests := []struct {
 		name        string

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -64,6 +65,7 @@ func main() {
 
 	if err := run(p, opts); err != nil {
 		log.Printf("[WARN] %v", err)
+		exitFunc(1)
 	}
 }
 
@@ -77,6 +79,9 @@ func run(p *flags.Parser, opts options) error {
 			return fmt.Errorf("failed to read secrets key: %w", err)
 		}
 		key = promptedKey
+	}
+	if key == "" {
+		return errors.New("secrets key can't be empty")
 	}
 
 	sp, err := secrets.NewInternalProvider(opts.Conn, []byte(key))

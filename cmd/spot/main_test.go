@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/user"
@@ -419,6 +420,28 @@ func Test_runGen_goTmplFile(t *testing.T) {
 	}
 }
 
+func Test_setupLogMasksLongestSecretFirst(t *testing.T) {
+	oldStdout := os.Stdout
+	r, w, err := os.Pipe()
+	require.NoError(t, err)
+	os.Stdout = w
+	defer func() {
+		os.Stdout = oldStdout
+		setupLog(true)
+	}()
+
+	secs := []string{"prod-db", "prod-db-Xk29!zz"}
+	setupLog(true, secs...)
+	log.Printf("[INFO] value is prod-db-Xk29!zz and prod-db")
+	require.NoError(t, w.Close())
+
+	out, err := io.ReadAll(r)
+	require.NoError(t, err)
+	assert.NotContains(t, string(out), "Xk29!zz")
+	assert.Contains(t, string(out), "and ****")
+	assert.Equal(t, []string{"prod-db", "prod-db-Xk29!zz"}, secs, "input is not reordered")
+}
+
 func TestMakeRunnerTempDir(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -443,7 +466,7 @@ func TestMakeRunnerTempDir(t *testing.T) {
 			playbook: &config.PlayBook{
 				SSHTempDir: "/tmp/custom/playbook",
 			},
-			wantTmpDir: "/tmp/custom/playbook",
+			wantTmpDir: "",
 		},
 		{
 			name: "no temp dir",
@@ -468,9 +491,6 @@ func TestMakeRunnerTempDir(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if tt.opts.SSHTempDir == "" && tt.playbook.SSHTempDir != "" {
-				tt.opts.SSHTempDir = tt.playbook.SSHTempDir
-			}
 			r, err := makeRunner(tt.opts, tt.playbook)
 			require.NoError(t, err)
 			assert.Equal(t, tt.wantTmpDir, r.SSHTempDir)

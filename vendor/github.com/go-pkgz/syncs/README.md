@@ -59,6 +59,18 @@ Another option is `Discard`, which will skip (won't start) goroutines if the sem
 	swg.Wait()
 ```
 
+`DiscardAfterThreshold(n)` sits between the default mode and `Discard`. The group accepts up to `n` calls in flight, running or waiting to run, and discards the rest. The `Go` call never blocks: accepted calls beyond the group size wait in their goroutines until a slot frees up. With `n` above the group size, this option overrides `Preemptive` and `Discard`. With `n` at or below the group size, including 0, it works as `Discard`. It applies to `SizedGroup` only; `ErrSizedGroup` treats it as `Discard`.
+
+```go
+	swg := syncs.NewSizedGroup(5, syncs.DiscardAfterThreshold(8)) // max 5 running, 3 more can wait
+	for i :=0; i<10; i++ {
+		swg.Go(func(ctx context.Context){
+			doThings(ctx) // 5 run in parallel, up to 3 wait for a free slot, the rest are discarded
+		})
+	}
+	swg.Wait()
+```
+
 
 ### ErrSizedGroup
 
@@ -66,7 +78,7 @@ Another option is `Discard`, which will skip (won't start) goroutines if the sem
 It can work as a regular errgrp.Group or with early termination. It is thread-safe.
 
 
-`ErrSizedGroup` supports both in-goroutine-wait as well as outside of goroutine wait with `Preemptive` and `Discard` options (see above). Other options include `TermOnErr`, which skips (won't start) all other goroutines if any error is returned, and `Context` for early termination/timeouts.
+`ErrSizedGroup` supports both in-goroutine-wait as well as outside of goroutine wait with `Preemptive` and `Discard` options (see above). Other options include `TermOnErr`, which skips (won't start) all other goroutines if any error is returned, and `Context` for early termination/timeouts. Once the context is canceled, functions that have not started yet are skipped, with or without `TermOnErr`, and the context error is recorded once. Functions already running are not interrupted and keep their own errors.
 
 
 ```go

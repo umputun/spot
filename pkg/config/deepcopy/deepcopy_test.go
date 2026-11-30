@@ -665,8 +665,8 @@ var AStruct = A{
 	SliceB: []B{
 		{Vals: []string{"Ciao", "Aloha"}},
 	},
-	B: B{Vals: []string{"42"}},
-	T: time.Now(),
+	Vals: []string{"42"},
+	T:    time.Now(),
 }
 
 // nolint

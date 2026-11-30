@@ -1,10 +1,13 @@
 package secrets
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
+	"log"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -51,6 +54,24 @@ func TestInternalProvider_EncryptionDecryption(t *testing.T) {
 		_, err := p.decrypt("not-valid-base64!!!")
 		require.Error(t, err)
 	})
+}
+
+func TestNewInternalProvider_ConnectionStringNotLogged(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	defer log.SetOutput(os.Stderr)
+
+	_, err := NewInternalProvider(filepath.Join(t.TempDir(), "conn-marker.db"), []byte("key"))
+	require.NoError(t, err)
+	assert.Contains(t, buf.String(), "sqlite")
+	assert.NotContains(t, buf.String(), "conn-marker")
+}
+
+func TestNewInternalProvider_MalformedConnectionNotPrinted(t *testing.T) {
+	for _, conn := range []string{"postgres://spot:p%ss@db:5432/spot", "postgres://spot:pa/ss@db:5432/spot"} {
+		_, err := NewInternalProvider(conn, []byte("key"))
+		require.EqualError(t, err, "can't parse postgres connection string")
+	}
 }
 
 func TestInternalProvider(t *testing.T) {

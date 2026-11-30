@@ -4,6 +4,8 @@ package secretsmanager
 
 import (
 	"context"
+	"github.com/aws/aws-sdk-go-v2/service/secretsmanager/schemas"
+	smithy "github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
 )
 
@@ -47,7 +49,27 @@ type DeleteResourcePolicyInput struct {
 	// This member is required.
 	SecretId *string
 
+	// The name of the resource policy to delete. If you don't specify this field,
+	// Secrets Manager uses default . You can only delete the default policy; if you
+	// specify any other name, the operation returns an InvalidParameterException .
+	PolicyName *string
+
 	noSmithyDocumentSerde
+}
+
+func (v *DeleteResourcePolicyInput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.DeleteResourcePolicyRequest)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *DeleteResourcePolicyInput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.PolicyName != nil {
+		s.WriteString(schemas.DeleteResourcePolicyRequest_PolicyName, *v.PolicyName)
+	}
+	if v.SecretId != nil {
+		s.WriteString(schemas.DeleteResourcePolicyRequest_SecretId, *v.SecretId)
+	}
 }
 
 type DeleteResourcePolicyOutput struct {
@@ -58,25 +80,57 @@ type DeleteResourcePolicyOutput struct {
 	// The name of the secret that the resource-based policy was deleted for.
 	Name *string
 
+	// The name of the deleted resource policy. If you didn't specify PolicyName in
+	// the request, this is default .
+	PolicyName *string
+
 	// Metadata pertaining to the operation's result.
 	ResultMetadata middleware.Metadata
 
 	noSmithyDocumentSerde
 }
 
+func (v *DeleteResourcePolicyOutput) Serialize(s smithy.ShapeSerializer) {
+	s.WriteStruct(schemas.DeleteResourcePolicyResponse)
+	v.SerializeMembers(s)
+	s.CloseStruct()
+}
+
+func (v *DeleteResourcePolicyOutput) SerializeMembers(s smithy.ShapeSerializer) {
+	if v.ARN != nil {
+		s.WriteString(schemas.DeleteResourcePolicyResponse_ARN, *v.ARN)
+	}
+	if v.Name != nil {
+		s.WriteString(schemas.DeleteResourcePolicyResponse_Name, *v.Name)
+	}
+	if v.PolicyName != nil {
+		s.WriteString(schemas.DeleteResourcePolicyResponse_PolicyName, *v.PolicyName)
+	}
+}
+func (v *DeleteResourcePolicyOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return smithy.ReadStruct(d, schemas.DeleteResourcePolicyResponse, func(s *smithy.Schema) error {
+		switch s {
+		case schemas.DeleteResourcePolicyResponse_ARN:
+			v.ARN = new(string)
+			return d.ReadString(schemas.DeleteResourcePolicyResponse_ARN, v.ARN)
+		case schemas.DeleteResourcePolicyResponse_Name:
+			v.Name = new(string)
+			return d.ReadString(schemas.DeleteResourcePolicyResponse_Name, v.Name)
+		case schemas.DeleteResourcePolicyResponse_PolicyName:
+			v.PolicyName = new(string)
+			return d.ReadString(schemas.DeleteResourcePolicyResponse_PolicyName, v.PolicyName)
+		}
+		return nil
+	})
+}
 func (c *Client) addOperationDeleteResourcePolicyMiddlewares(stack *middleware.Stack, options Options) (err error) {
-	err = stack.Serialize.Add(&awsAwsjson11_serializeOpDeleteResourcePolicy{}, middleware.After)
-	if err != nil {
+	if err := stack.Serialize.Add(&serializeRequestMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.DeleteResourcePolicy, schemas.DeleteResourcePolicyRequest, schemas.DeleteResourcePolicyResponse)}, middleware.After); err != nil {
 		return err
 	}
-	err = stack.Deserialize.Add(&awsAwsjson11_deserializeOpDeleteResourcePolicy{}, middleware.After)
-	if err != nil {
+	if err := stack.Deserialize.Add(&deserializeResponseMiddleware{options: &options, operationSchema: smithy.NewOperationSchema(schemas.DeleteResourcePolicy, schemas.DeleteResourcePolicyRequest, schemas.DeleteResourcePolicyResponse), output: &DeleteResourcePolicyOutput{}}, middleware.After); err != nil {
 		return err
 	}
 
-	if err = addComputeContentLength(stack); err != nil {
-		return err
-	}
 	if err = addResolveEndpointMiddleware(stack, options); err != nil {
 		return err
 	}

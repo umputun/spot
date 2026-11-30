@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/fatih/color"
@@ -143,11 +144,13 @@ type secretsMasker struct {
 	patterns []*regexp.Regexp
 }
 
-// newSecretsMasker compiles one pattern per usable secret, in the order given, since masking
-// applies them in sequence. A nil or empty list yields a masker that returns its input.
+// newSecretsMasker compiles one pattern per usable secret, longest first: masking applies them in
+// sequence, and a secret that is a part of a longer one would leave the rest of it visible.
+// A nil or empty list yields a masker that returns its input.
 func newSecretsMasker(secrets []string) *secretsMasker {
 	m := &secretsMasker{}
-	for _, secret := range secrets {
+	byLength := func(a, b string) int { return len(b) - len(a) }
+	for _, secret := range slices.SortedStableFunc(slices.Values(secrets), byLength) {
 		if secret == " " || secret == "" {
 			continue
 		}

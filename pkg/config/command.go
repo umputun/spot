@@ -253,27 +253,14 @@ func (cmd *Cmd) scriptFile(inp string, register []string) (r io.Reader) {
 		buf.WriteString("set -e\n") // after the exports, so bash keeps going past an invalid export name
 	}
 
-	// process all the exported variables in the script
-	type exportInfo struct {
-		key          string
-		singleQuoted bool
-	}
-	exports := []exportInfo{} // we collect them all here to pass as setenv to the next command
 	for _, line := range lines {
 		buf.WriteString(line)
 		buf.WriteString("\n")
-
-		// if the line in the script is an export, add it to the list of exports.
-		// this is done to be able to print the variables set by the script to the console after the script is executed.
-		// the caller can use those variables to set environment variables for the next commands
-		if expKey, singleQuoted := cmd.exportKeyWithQuote(line); expKey != "" {
-			exports = append(exports, exportInfo{key: expKey, singleQuoted: singleQuoted})
-		}
 	}
 
 	// each exported variable is printed as a setvar command to be captured by the caller
 	exported := []string{} // collect all exported variables to avoid duplicates in setvar output
-	if len(exports) > 0 {
+	if exports := cmd.exports(inp); len(exports) > 0 {
 		for _, expInfo := range exports {
 			// include SQ marker for single-quoted variables
 			if expInfo.singleQuoted {
@@ -297,6 +284,29 @@ func (cmd *Cmd) scriptFile(inp string, register []string) (r io.Reader) {
 	}
 
 	return &buf
+}
+
+type exportInfo struct {
+	key          string
+	singleQuoted bool
+}
+
+// exports returns the variables exported by the script lines, in order of appearance
+func (cmd *Cmd) exports(inp string) (res []exportInfo) {
+	for line := range strings.SplitSeq(inp, "\n") {
+		if key, singleQuoted := cmd.exportKeyWithQuote(line); key != "" {
+			res = append(res, exportInfo{key: key, singleQuoted: singleQuoted})
+		}
+	}
+	return res
+}
+
+// ExportedNames returns names of the variables exported by the script. Names are not templated.
+func (cmd *Cmd) ExportedNames() (res []string) {
+	for _, exp := range cmd.exports(cmd.Script) {
+		res = append(res, exp.key)
+	}
+	return res
 }
 
 // exportKeyWithQuote returns the export key and whether it was single-quoted

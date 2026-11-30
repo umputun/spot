@@ -527,6 +527,26 @@ func TestCmd_getScriptFile(t *testing.T) {
 	}
 }
 
+func TestCmd_ExportedNames(t *testing.T) {
+	tbl := []struct {
+		name, script string
+		expected     []string
+	}{
+		{name: "empty"},
+		{name: "no exports", script: "echo hello\ncat /tmp/exports.log"},
+		{name: "single line", script: "export FOO=bar", expected: []string{"FOO"}},
+		{name: "several with indent and quotes", script: "echo 1\n  export FOO='bar'\nexport BAR=\"x=y\"", expected: []string{"FOO", "BAR"}},
+		{name: "after shebang", script: "#!/bin/bash\nexport FOO=bar", expected: []string{"FOO"}},
+		{name: "templated name", script: "export VER_{SPOT_REMOTE_NAME}=1", expected: []string{"VER_{SPOT_REMOTE_NAME}"}},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := Cmd{Script: tt.script}
+			assert.Equal(t, tt.expected, cmd.ExportedNames())
+		})
+	}
+}
+
 func TestCmd_UnmarshalYAML(t *testing.T) {
 	type testCase struct {
 		name        string

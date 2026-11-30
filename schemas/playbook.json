@@ -29,7 +29,7 @@
     },
     "ssh_temp": {
       "type": "string",
-      "description": "Remote temporary directory for script uploads (default: /tmp)"
+      "description": "Remote temporary directory for script uploads, an absolute path without spaces or shell characters (default: /tmp)"
     },
     "local_shell": {
       "type": "string",

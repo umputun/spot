@@ -12,8 +12,10 @@ import (
 	mr "math/rand"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,8 +69,8 @@ const tmpRemoteDirPrefix = "/tmp/.spot-" // this is a directory on remote host t
 
 // Script executes a script command on a target host. It can be a single line or multiline script,
 // this part is translated by the prepScript function.
-// If sudo option is set, it will execute the script with sudo. If output contains variables as "setvar foo=bar",
-// it will return the variables as map.
+// If sudo option is set, it will execute the script with sudo. Output lines "setvar foo=bar" are returned as
+// a map for the names the script exports or registers, other names are ignored.
 func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 	cond, err := ec.checkCondition(ctx)
 	if err != nil {
@@ -133,6 +135,11 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 	// this part done inside exec.scriptFile function.
 	resp.vars = make(map[string]string)       // all variables set by the script, used for the next commands in the same task
 	resp.registered = make(map[string]string) // only variables that are registered used for the next tasks too
+	// the output may carry setvar lines from any text the script prints, so only declared names are accepted
+	declared := make(map[string]bool)
+	for _, name := range slices.Concat(ec.cmd.ExportedNames(), ec.cmd.Register) {
+		declared[tmpl.apply(name)] = true // the script is templated as a whole, so it prints resolved names only
+	}
 	for _, line := range out {
 		if !isSetVarLine(line) { // the executor already filtered, this keeps the loop correct on its own
 			continue
@@ -156,6 +163,11 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 		} else {
 			key = keyPart
 			singleQuoted = false
+		}
+
+		if !declared[key] {
+			log.Printf("[DEBUG] ignore undeclared variable %q in the output of %q", key, ec.cmd.Name)
+			continue
 		}
 
 		// for single-quoted values, add a marker prefix
@@ -300,8 +312,27 @@ func (ec *execCmd) copyPull(ctx context.Context, src, dst string) (resp execCmdR
 	}
 
 	// sudo handling for download - copy to temp on remote with sudo, then download
+	// the shell or the glob matching in download reads these characters, so it would find nothing and not fail
+	if strings.ContainsAny(ec.sshTmpDir, "[\\$`\n\r") {
+		return resp, ec.errorFmt("can't download with sudo from %s, temporary directory %q has [, \\, $, ` or a line break in it",
+			ec.hostAddr, ec.sshTmpDir)
+	}
 	tmpRemoteDir := ec.uniqueTmp("/tmp/.spot-download-")
 	resp.details = fmt.Sprintf(" {copy: %s <- %s, direction: pull, sudo: true}", dst, src)
+
+	// the directory belongs to the ssh user and is closed to everyone else, so the files made readable
+	// for the download inside it stay private. mkdir without -p fails on an existing directory
+	mkdirCmd := fmt.Sprintf("mkdir -p %q && mkdir -m 700 %q", path.Dir(tmpRemoteDir), tmpRemoteDir)
+	if _, err := ec.exec.Run(ctx, mkdirCmd, discardOutput); err != nil {
+		return resp, ec.errorFmt("can't create temporary directory on %s: %w", ec.hostAddr, err)
+	}
+	// cleanup function to remove temp directory on remote
+	defer func() {
+		cleanCmd := ec.wrapWithSudo(fmt.Sprintf("rm -rf %q", tmpRemoteDir))
+		if _, e := ec.exec.Run(ctx, cleanCmd, discardOutput); e != nil {
+			log.Printf("[WARN] can't remove temporary directory %q on %s: %v", tmpRemoteDir, ec.hostAddr, e)
+		}
+	}()
 
 	// check if source contains glob pattern
 	hasGlob := strings.ContainsAny(src, "*?[")
@@ -313,8 +344,9 @@ func (ec *execCmd) copyPull(ctx context.Context, src, dst string) (resp execCmdR
 		// for glob patterns: don't quote source to allow shell expansion, copy all to temp dir
 		// the destination should be just the directory, not include the glob pattern
 		// use -L to dereference symlinks - relative symlinks become dangling when copied to /tmp
-		cpCmd = fmt.Sprintf("mkdir -p %q && cp -rL %s %q && chmod -R +r %q",
-			tmpRemoteDir, src, tmpRemoteDir, tmpRemoteDir)
+		// the recursive chmod also opens the directory itself, so its mode is set back
+		cpCmd = fmt.Sprintf("cp -rL %s %q && chmod -R +r %q && chmod 700 %q",
+			src, tmpRemoteDir, tmpRemoteDir, tmpRemoteDir)
 		// download entire temp directory content
 		// not using path.Join to keep the linux slash
 		downloadSrc = tmpRemoteDir + "/*"
@@ -323,8 +355,7 @@ func (ec *execCmd) copyPull(ctx context.Context, src, dst string) (resp execCmdR
 		// not using filepath.Join to keep the linux slash
 		// use -L to dereference symlinks - relative symlinks become dangling when copied to /tmp
 		tmpSrc := tmpRemoteDir + "/" + filepath.Base(src)
-		cpCmd = fmt.Sprintf("mkdir -p %q && cp -rL %q %q && chmod -R +r %q",
-			tmpRemoteDir, src, tmpSrc, tmpSrc)
+		cpCmd = fmt.Sprintf("cp -rL %q %q && chmod -R +r %q", src, tmpSrc, tmpSrc)
 		downloadSrc = tmpSrc
 	}
 
@@ -333,14 +364,6 @@ func (ec *execCmd) copyPull(ctx context.Context, src, dst string) (resp execCmdR
 	if _, err := ec.exec.Run(ctx, sudoCmd, discardOutput); err != nil {
 		return resp, ec.errorFmt("can't prepare file for download with sudo on %s: %w", ec.hostAddr, err)
 	}
-
-	// cleanup function to remove temp directory on remote
-	defer func() {
-		cleanCmd := ec.wrapWithSudo(fmt.Sprintf("rm -rf %q", tmpRemoteDir))
-		if _, e := ec.exec.Run(ctx, cleanCmd, discardOutput); e != nil {
-			log.Printf("[WARN] can't remove temporary directory %q on %s: %v", tmpRemoteDir, ec.hostAddr, e)
-		}
-	}()
 
 	// download from temp location (no sudo needed now)
 	opts := &executor.UpDownOpts{
@@ -901,8 +924,9 @@ func (tm *templater) apply(inp string) string {
 func (ec *execCmd) uniqueTmp(defaultPrefix string) string {
 	prefix := defaultPrefix
 	if ec.sshTmpDir != "" {
-		_, last := filepath.Split(defaultPrefix) // get the last part of the path from default
-		prefix = filepath.Join(ec.sshTmpDir, last)
+		_, last := path.Split(defaultPrefix) // get the last part of the path from default
+		// not using filepath.Join to keep the linux slash
+		prefix = path.Join(ec.sshTmpDir, last)
 	}
 	rndInt := func() int64 {
 		var randomInt int64

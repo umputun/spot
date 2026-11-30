@@ -138,7 +138,7 @@ Spot supports the following command-line options:
   When `-k`/`--key` is also given, the agent key matching it is offered first and the other agent keys follow in agent order. This helps with agents holding many keys, since the SSH server stops after `MaxAuthTries` (default 6) failed keys. The matching public key is read from `<key>.pub` if it exists, otherwise from the key file itself (this works for passphrase-protected OpenSSH keys too). PEM-encrypted keys and hardware-backed (`sk-*`) keys need the `.pub` file next to them. Only `-k` is used for this: the playbook's `ssh_key` is ignored when `--ssh-agent` is set. Note that the other agent keys are still offered after the matching one, so a host that accepts a *different* agent key can still be pushed past `MaxAuthTries` when that key sits close to the limit.
 - `--forward-ssh-agent`: Enables forwarding of connections from an authentication agent. Defaults to `false`. Users can also set the environment variable `SPOT_FORWARD_SSH_AGENT` to define the value.
 - `--shell` - shell for remote ssh execution, default is `/bin/sh`. Users can also set the environment variable `SPOT_SHELL` to define the value.  
-- `--temp` - temporary directory for remote execution, default is `/tmp`. Users can also set the environment variable `SPOT_TEMP` to define the value.
+- `--temp` - temporary directory for remote execution, default is `/tmp`. The directory must be writable by the SSH user. Users can also set the environment variable `SPOT_TEMP` to define the value.
 - `-i`, `--inventory=`: Specifies the inventory file or URL to use for the task execution. Overrides the inventory file defined in the
   playbook file. Users can also set the environment variable `$SPOT_INVENTORY` to define the default inventory file path or url.
 - `-u`, `--user=`: Specifies the SSH user to use when connecting to remote hosts. Overrides the user defined in the playbook file .
@@ -153,6 +153,8 @@ Spot supports the following command-line options:
 - `-v`, `--verbose`: Enables verbose mode, providing more detailed output and error messages during the task execution. Setting this flag multiple times increases the verbosity level, i.e., `-vv`.
 - `--dbg`: Enables debug mode, providing even more detailed output and error messages during the task execution and diagnostic messages.
 - `-h` `--help`: Displays the help message, listing all available command-line options.
+
+**Security Note**: Spot does not verify SSH host keys: it connects to a host presenting any key and does not read `known_hosts`. Use it over networks where hosts can't be impersonated.
 
 ## Basic Concepts
 
@@ -174,7 +176,7 @@ Spot supports the following command-line options:
 user: umputun                       # default ssh user. Can be overridden by -u flag or by inventory or host definition
 ssh_key: keys/id_rsa                # ssh key
 ssh_shell: /bin/bash                # shell to use for remote ssh execution, default is /bin/sh
-ssh_temp: /tmp                      # temporary directory for remote execution, default is /tmp
+ssh_temp: /tmp                      # temporary directory for remote execution, an absolute path without spaces or shell characters, default is /tmp
 local_shell: /bin/bash              # shell to use for local execution, default is os shell
 inventory: /etc/spot/inventory.yml  # default inventory file. Can be overridden by --inventory flag
 
@@ -195,7 +197,7 @@ targets:
 tasks:
   - name: deploy-things
     tags: ["deploy"]                                          # tags for task filtering via -n flag
-    on_error: "curl -s localhost:8080/error?msg={SPOT_ERROR}" # call hook on error
+    on_error: "curl -s -G localhost:8080/error --data-urlencode 'msg={SPOT_ERROR}'" # call hook on error
     commands:
       - name: wait
         script: sleep 5s
@@ -247,7 +249,7 @@ In some cases, the rich syntax of the full playbook is not needed and can feel o
 user: umputun                       # default ssh user. Can be overridden by -u flag or by inventory or host definition
 ssh_key: keys/id_rsa                # ssh key
 ssh_shell: /bin/bash                # shell to use for remote ssh execution, default is /bin/sh
-ssh_temp: /tmp                      # temporary directory for remote execution, default is /tmp
+ssh_temp: /tmp                      # temporary directory for remote execution, an absolute path without spaces or shell characters, default is /tmp
 local_shell: /bin/bash              # shell to use for local execution, default is os shell
 inventory: /etc/spot/inventory.yml  # default inventory file. Can be overridden by --inventory flag
 
@@ -377,7 +379,7 @@ tasks:
 
 Each task consists of a list of commands that will be executed on the remote host(s). The task can also define the following optional fields:
 
-- `on_error`: specifies the command to execute on the local host (the one running the `spot` command) in case of an error. The command can use the `{SPOT_ERROR}` variable to access the last error message. Example: `on_error: "curl -s localhost:8080/error?msg={SPOT_ERROR}"`
+- `on_error`: specifies the command to execute on the local host (the one running the `spot` command) in case of an error. The command can use the `{SPOT_ERROR}` variable to access the last error message. Example: `on_error: "curl -s -G localhost:8080/error --data-urlencode 'msg={SPOT_ERROR}'"`
 - `user`: specifies the SSH user to use when connecting to remote hosts. Overrides the user defined in the top section of the playbook file for the specified task.
 - `targets` - list of target names, groups, tags, or host addresses to execute the task on. Command line `-t` flag can be used to override this field. The `targets` field may include variables. For more details see [Dynamic targets](#dynamic-targets) section.
 - `tags` - list of tags for task filtering. When using `-n` flag, spot first tries to match an exact task name; if no match is found, it treats the value as a tag and runs all tasks with that tag in playbook order. Example: `tags: ["deploy", "prod"]`
@@ -580,7 +582,7 @@ The same options can be set for the whole task as well. In this case, the option
 ```yaml
   - name: deploy-things
     tags: ["deploy"]                                          # tags for task filtering via -n flag
-    on_error: "curl -s localhost:8080/error?msg={SPOT_ERROR}" # call hook on error
+    on_error: "curl -s -G localhost:8080/error --data-urlencode 'msg={SPOT_ERROR}'" # call hook on error
     options: {ignore_errors: true, no_auto: true, only_on: [host1, host2]}
     commands:
       - name: wait
@@ -1031,7 +1033,7 @@ Spot supports runtime variables that can be used in the playbook file. The follo
 - `{SPOT_REMOTE_USER}`: The remote username.
 - `{SPOT_COMMAND}`: The command name.
 - `{SPOT_TASK}`: The task name.
-- `{SPOT_ERROR}`: The error message, if any.
+- `{SPOT_ERROR}`: The error message, if any. Characters with a special meaning for the shell, such as quotes, `$` and `;`, are replaced with spaces. Always quote the variable: unquoted text splits into words, and a word starting with `-` becomes an option of the command.
 
 Variables can be used in the following places: `script`, `copy`, `sync`, `delete`, `wait` and `env`, for example:
 

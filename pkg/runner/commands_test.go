@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/umputun/spot/pkg/config"
 	"github.com/umputun/spot/pkg/executor"
+	"github.com/umputun/spot/pkg/runner/mocks"
 )
 
 func Test_templaterApply(t *testing.T) {
@@ -324,6 +326,102 @@ func Test_execCmd(t *testing.T) {
 		content, err := os.ReadFile(tmpFile)
 		require.NoError(t, err)
 		assert.Contains(t, string(content), "real-os-content")
+	})
+
+	t.Run("download with sudo keeps staged files private", func(t *testing.T) {
+		_, err := sess.Run(ctx, "sudo sh -c 'mkdir -p /srv/priv/sub && echo one > /srv/priv/a.key && echo two > /srv/priv/b.key && "+
+			"chmod 600 /srv/priv/*.key && chown -R root:root /srv/priv'", nil)
+		require.NoError(t, err)
+		defer sess.Run(ctx, "sudo rm -rf /srv/priv", nil)
+
+		for _, src := range []string{"/srv/priv/a.key", "/srv/priv/*.key"} {
+			t.Run(src, func(t *testing.T) {
+				var staged []string
+				spy := &mocks.InterfaceMock{
+					RunFunc:    sess.Run,
+					DeleteFunc: sess.Delete,
+					DownloadFunc: func(ctx context.Context, remote, local string, opts *executor.UpDownOpts) error {
+						out, e := sess.Run(ctx, fmt.Sprintf("stat -c '%%a %%U' %s", filepath.Dir(remote)), nil)
+						require.NoError(t, e)
+						staged = append(staged, out...)
+						out, e = sess.Run(ctx, fmt.Sprintf("sudo -u nobody sh -c 'cat %[1]s/a.key 2>/dev/null || echo denied'",
+							filepath.Dir(remote)), nil)
+						require.NoError(t, e)
+						staged = append(staged, out...)
+						return sess.Download(ctx, remote, local, opts)
+					},
+				}
+				dst := t.TempDir()
+				if !strings.Contains(src, "*") {
+					dst = filepath.Join(dst, "a.key")
+				}
+				ec := execCmd{exec: spy, tsk: &config.Task{Name: "test"}, sshTmpDir: "/tmp/custom-pull/dir", cmd: config.Cmd{
+					Copy:    config.CopyInternal{Source: src, Dest: dst, Direction: "pull"},
+					Options: config.CmdOptions{Sudo: true}}}
+				_, err := ec.Copy(ctx)
+				require.NoError(t, err)
+				assert.Equal(t, []string{"700 test", "denied"}, staged)
+				if strings.Contains(src, "*") {
+					dst = filepath.Join(dst, "a.key")
+				}
+				content, err := os.ReadFile(dst)
+				require.NoError(t, err)
+				assert.Equal(t, "one\n", string(content))
+			})
+		}
+	})
+
+	t.Run("download with sudo through a temp dir with special characters", func(t *testing.T) {
+		_, err := sess.Run(ctx, "sudo sh -c 'mkdir -p /srv/pat && echo one > /srv/pat/a.key && echo two > /srv/pat/b.key'", nil)
+		require.NoError(t, err)
+		defer sess.Run(ctx, "sudo rm -rf /srv/pat", nil)
+
+		tbl := []struct {
+			name, src, tmpDir, err string
+			want                   []string
+		}{
+			{name: "brackets", src: "/srv/pat/a.key", tmpDir: "/tmp/backup[prod]", err: `temporary directory "/tmp/backup[prod]"`},
+			{name: "brackets, glob", src: "/srv/pat/*.key", tmpDir: "/tmp/backup[prod]", err: `temporary directory "/tmp/backup[prod]"`},
+			{name: "backslash", src: "/srv/pat/a.key", tmpDir: `/tmp/back\up`, err: `temporary directory "/tmp/back\\up"`},
+			{name: "variable", src: "/srv/pat/a.key", tmpDir: "$HOME/tmp", err: `temporary directory "$HOME/tmp"`},
+			{name: "variable, glob", src: "/srv/pat/*.key", tmpDir: "/home/$USER", err: `temporary directory "/home/$USER"`},
+			{name: "backtick", src: "/srv/pat/a.key", tmpDir: "/tmp/`id -u`", err: "temporary directory \"/tmp/`id -u`\""},
+			{name: "newline", src: "/srv/pat/a.key", tmpDir: "/tmp/a\nb", err: `temporary directory "/tmp/a\nb"`},
+			{name: "carriage return", src: "/srv/pat/a.key", tmpDir: "/tmp/a\rb", err: `temporary directory "/tmp/a\rb"`},
+			{name: "star and question mark, glob", src: "/srv/pat/*.key", tmpDir: "/tmp/st*r?", want: []string{"a.key", "b.key"}},
+		}
+		for _, tt := range tbl {
+			t.Run(tt.name, func(t *testing.T) {
+				dir := t.TempDir()
+				ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, sshTmpDir: tt.tmpDir, cmd: config.Cmd{
+					Copy:    config.CopyInternal{Source: tt.src, Dest: dir, Direction: "pull"},
+					Options: config.CmdOptions{Sudo: true}}}
+				_, err := ec.Copy(ctx)
+				if tt.err != "" {
+					require.ErrorContains(t, err, tt.err)
+					return
+				}
+				require.NoError(t, err)
+				entries, err := os.ReadDir(dir)
+				require.NoError(t, err)
+				var got []string
+				for _, e := range entries {
+					got = append(got, e.Name())
+				}
+				assert.Equal(t, tt.want, got)
+			})
+		}
+	})
+
+	t.Run("failed download with sudo leaves nothing staged", func(t *testing.T) {
+		ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, sshTmpDir: "/tmp/failed-pull", cmd: config.Cmd{
+			Copy:    config.CopyInternal{Source: "/srv/no-such-file", Dest: t.TempDir(), Direction: "pull"},
+			Options: config.CmdOptions{Sudo: true}}}
+		_, err := ec.Copy(ctx)
+		require.ErrorContains(t, err, "can't prepare file for download")
+		out, err := sess.Run(ctx, "ls -A /tmp/failed-pull", nil)
+		require.NoError(t, err)
+		assert.Empty(t, out)
 	})
 
 	t.Run("copy with invalid direction", func(t *testing.T) {
@@ -1635,6 +1733,59 @@ func Test_execCmdWithTmp(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, wr.String(), "test content for mkdir+sudo")
 	})
+}
+
+func Test_execCmd_ScriptAcceptsDeclaredVarsOnly(t *testing.T) {
+	tbl := []struct {
+		name       string
+		cmd        config.Cmd
+		out        []string
+		vars       map[string]string
+		registered map[string]string
+	}{
+		{name: "nothing declared, printed lines ignored", cmd: config.Cmd{Script: "cat /tmp/app.log"},
+			out:  []string{"setvar FOO=$(id)", "setvar PATH=/tmp", "setvar Q;id;R=1"},
+			vars: map[string]string{}, registered: map[string]string{}},
+		{name: "exported", cmd: config.Cmd{Script: "export FOO=bar\ncat /tmp/app.log"},
+			out:  []string{"setvar BAD=1", "setvar FOO=bar"},
+			vars: map[string]string{"FOO": "bar"}, registered: map[string]string{}},
+		{name: "single-quoted export", cmd: config.Cmd{Script: "export FOO='a$b'"},
+			out:  []string{"setvar FOO:SQ=a$b", "setvar BAD:SQ=x"},
+			vars: map[string]string{"FOO": "__SQ__:a$b"}, registered: map[string]string{}},
+		{name: "own line printed last wins over a spoofed one", cmd: config.Cmd{Script: "export FOO=bar\ncat /tmp/app.log"},
+			out:  []string{"setvar FOO=spoofed", "setvar FOO=bar"},
+			vars: map[string]string{"FOO": "bar"}, registered: map[string]string{}},
+		{name: "registered", cmd: config.Cmd{Script: "VER=1", Register: []string{"VER"}},
+			out:  []string{"setvar VER=1", "setvar BAD=1"},
+			vars: map[string]string{"VER": "1"}, registered: map[string]string{"VER": "1"}},
+		{name: "templated register name", cmd: config.Cmd{Script: "true", Register: []string{"VER_{SPOT_REMOTE_NAME}"}},
+			out:  []string{"setvar VER_h1=1"},
+			vars: map[string]string{"VER_h1": "1"}, registered: map[string]string{"VER_h1": "1"}},
+		{name: "unresolved export name", cmd: config.Cmd{Script: "export VER_{SPOT_REMOTE_NAME}=1\ncat /tmp/app.log"},
+			out:  []string{"setvar VER_{SPOT_REMOTE_NAME}=$(id)", "setvar VER_h1=1"},
+			vars: map[string]string{"VER_h1": "1"}, registered: map[string]string{}},
+		{name: "unresolved register name", cmd: config.Cmd{Script: "cat /tmp/app.log", Register: []string{"VER_{SPOT_REMOTE_NAME}"}},
+			out:  []string{"setvar VER_{SPOT_REMOTE_NAME}=$(id)", "setvar VER_h1=1"},
+			vars: map[string]string{"VER_h1": "1"}, registered: map[string]string{"VER_h1": "1"}},
+		{name: "templated export name", cmd: config.Cmd{Script: "export VER_{SPOT_REMOTE_NAME}=1"},
+			out:  []string{"setvar VER_h1=1"},
+			vars: map[string]string{"VER_h1": "1"}, registered: map[string]string{}},
+	}
+
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			mockExec := &mocks.InterfaceMock{
+				RunFunc:    func(context.Context, string, *executor.RunOpts) ([]string, error) { return tt.out, nil },
+				UploadFunc: func(context.Context, string, string, *executor.UpDownOpts) error { return nil },
+				DeleteFunc: func(context.Context, string, *executor.DeleteOpts) error { return nil },
+			}
+			ec := execCmd{exec: mockExec, tsk: &config.Task{Name: "test"}, hostAddr: "h1:22", hostName: "h1", cmd: tt.cmd}
+			resp, err := ec.Script(context.Background())
+			require.NoError(t, err)
+			assert.Equal(t, tt.vars, resp.vars)
+			assert.Equal(t, tt.registered, resp.registered)
+		})
+	}
 }
 
 func Test_execCmd_prepScript(t *testing.T) {
