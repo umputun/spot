@@ -833,7 +833,7 @@ func (p *mockUserInfoProvider) Current() (*user.User, error) {
 
 func TestAdHocConf(t *testing.T) {
 
-	t.Run("default SSH user and key", func(t *testing.T) {
+	t.Run("default SSH user, key left to makeRunner", func(t *testing.T) {
 		mockUser := &user.User{
 			Username: "testuser",
 			HomeDir:  "/tmp/test-home",
@@ -848,7 +848,7 @@ func TestAdHocConf(t *testing.T) {
 		require.NoError(t, err)
 
 		assert.Equal(t, mockUser.Username, pbook.User)
-		assert.Equal(t, filepath.Join(mockUser.HomeDir, ".ssh", "id_rsa"), pbook.SSHKey)
+		assert.Empty(t, pbook.SSHKey)
 	})
 
 	t.Run("provided SSH user and key", func(t *testing.T) {
@@ -883,21 +883,17 @@ func TestAdHocConf(t *testing.T) {
 		assert.Contains(t, err.Error(), "can't get current user")
 	})
 
-	t.Run("error getting current user when SSH key is empty", func(t *testing.T) {
-		mockUser := &user.User{
-			Username: "testuser",
-			HomeDir:  "/tmp/test-home",
-		}
-		userProvider = &mockUserInfoProvider{user: mockUser, err: errors.New("user error")}
+	t.Run("provided user and no key skips user lookup", func(t *testing.T) {
+		userProvider = &mockUserInfoProvider{err: errors.New("user error")}
 		defer func() { userProvider = &defaultUserInfoProvider{} }()
 
 		opts := options{
 			SSHUser: "customuser",
 		}
-		conf := &config.PlayBook{}
-		_, err := setAdHocSSH(opts, conf)
-		require.Error(t, err)
-		assert.Contains(t, err.Error(), "can't get current user")
+		pbook, err := setAdHocSSH(opts, &config.PlayBook{User: "customuser"})
+		require.NoError(t, err)
+		assert.Equal(t, "customuser", pbook.User)
+		assert.Empty(t, pbook.SSHKey)
 	})
 }
 
@@ -1307,11 +1303,39 @@ func Test_resolveTaskNames(t *testing.T) {
 	})
 }
 
-func Test_makeRunnerLocalWithoutKey(t *testing.T) {
+func Test_makeRunnerWithoutKey(t *testing.T) {
 	orig := userProvider
 	defer func() { userProvider = orig }()
 	userProvider = &mockUserInfoProvider{user: &user.User{Username: "test", HomeDir: t.TempDir()}}
 
-	_, err := makeRunner(options{Local: true}, &config.PlayBook{})
-	require.NoError(t, err)
+	remoteTask := config.Task{Name: "t1", Commands: []config.Cmd{{Name: "c1", Script: "echo 1"}}}
+	localTask := config.Task{Name: "t2", Commands: []config.Cmd{{Name: "c2", Script: "echo 2", Options: config.CmdOptions{Local: true}}}}
+
+	tests := []struct {
+		name    string
+		local   bool
+		gen     bool
+		adHoc   string
+		tasks   []config.Task
+		wantErr string
+	}{
+		{name: "local mode skips key lookup", local: true, tasks: []config.Task{remoteTask}},
+		{name: "local-only commands skip key lookup", tasks: []config.Task{localTask}},
+		{name: "remote command requires key", tasks: []config.Task{localTask, remoteTask}, wantErr: "private key file"},
+		{name: "ad-hoc command requires key", adHoc: "echo 1", wantErr: "private key file"},
+		{name: "gen skips key lookup", gen: true, tasks: []config.Task{remoteTask}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := options{Local: tt.local, GenEnable: tt.gen}
+			opts.PositionalArgs.AdHocCmd = tt.adHoc
+			_, err := makeRunner(opts, &config.PlayBook{Tasks: tt.tasks})
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
 }
