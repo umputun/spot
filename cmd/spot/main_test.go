@@ -1306,3 +1306,12 @@ func Test_resolveTaskNames(t *testing.T) {
 		assert.Equal(t, []string{"deploy-app", "deploy-db"}, result)
 	})
 }
+
+func Test_makeRunnerLocalWithoutKey(t *testing.T) {
+	orig := userProvider
+	defer func() { userProvider = orig }()
+	userProvider = &mockUserInfoProvider{user: &user.User{Username: "test", HomeDir: t.TempDir()}}
+
+	_, err := makeRunner(options{Local: true}, &config.PlayBook{})
+	require.NoError(t, err)
+}
