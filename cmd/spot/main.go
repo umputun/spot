@@ -407,12 +407,15 @@ func makePlaybook(opts options, inventory string) (*config.PlayBook, []string, e
 }
 
 func makeRunner(opts options, pbook *config.PlayBook) (*runner.Process, error) {
-	sshKey, err := sshKey(opts.SSHAgent, opts.SSHKey, pbook)
-	if err != nil {
-		return nil, fmt.Errorf("can't get ssh key: %w", err)
+	key := ""
+	if !opts.Local { // local mode never connects over ssh, so it needs no key
+		var err error
+		if key, err = sshKey(opts.SSHAgent, opts.SSHKey, pbook); err != nil {
+			return nil, fmt.Errorf("can't get ssh key: %w", err)
+		}
 	}
 	logs := executor.MakeLogs(len(opts.Verbose) > 0, opts.NoColor, pbook.AllSecretValues())
-	connector, err := executor.NewConnector(sshKey, opts.SSHTimeout, logs)
+	connector, err := executor.NewConnector(key, opts.SSHTimeout, logs)
 	if err != nil {
 		return nil, fmt.Errorf("can't create connector: %w", err)
 	}
