@@ -86,6 +86,8 @@ github.com/go-pkgz/fileutils v0.4.2 h1:6sH+7cyi8qq9joAN+Q+wKnkIrZUs6syhhriLM8iZx
 github.com/go-pkgz/fileutils v0.4.2/go.mod h1:YEvZUjqCeQ7IyKtTWjC60eLkXMmZ4fnCTbfHv+trs+U=
 github.com/go-pkgz/lgr v0.14.0 h1:juHybvwdHh8/j9Bp6iWX9AxzMJV6591Wqzw8NgTYKWk=
 github.com/go-pkgz/lgr v0.14.0/go.mod h1:Lw6DkNRnCPyX07mqkiUK/p+eA1opq4GKkWfWia64RA8=
+github.com/go-pkgz/repeater/v2 v2.3.0 h1:wnpXs0X+QLIBNy055KHCWinp7TrgVB84yZjUHfngA7A=
+github.com/go-pkgz/repeater/v2 v2.3.0/go.mod h1:RgX5vUbLKq7PV82QUDP5pFbQS1os4Z+U9XzKymK23A8=
 github.com/go-pkgz/stringutils v1.3.0 h1:eeROZyzmgHMDnTnGbovbrVu0QvEASwDlbpsEHtiskQQ=
 github.com/go-pkgz/stringutils v1.3.0/go.mod h1:5w25RSFeKbJtKh3K6UYbEyq1KyF5TF+MvybPe89Jfq4=
 github.com/go-pkgz/syncs v1.4.0 h1:ItiCLb3AzzPTywfY3hq+KVwpKjOj2y3ph2sxk7bfwIE=

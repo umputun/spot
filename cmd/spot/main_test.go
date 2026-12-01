@@ -1378,3 +1378,46 @@ func Test_knownHostsFlag(t *testing.T) {
 		})
 	}
 }
+
+func Test_makePlaybookStash(t *testing.T) {
+	makeOpts := func(args ...string) options {
+		var opts options
+		_, err := flags.ParseArgs(&opts, append([]string{"--secrets.provider=stash", "--secrets.stash.url=https://127.0.0.1:1",
+			"--secrets.stash.token=tkn", "--playbook=testdata/missing.yml"}, args...))
+		require.NoError(t, err)
+		return opts
+	}
+	t.Setenv("SPOT_KNOWN_HOSTS", "")
+	require.NoError(t, os.Unsetenv("SPOT_KNOWN_HOSTS"))
+
+	tests := []struct {
+		name string
+		args []string
+		err  string
+	}{
+		{"refused before the playbook loads", nil, "stash secrets provider requires --known-hosts"},
+		{"with known hosts", []string{"--known-hosts=file"}, "can't load playbook"},
+		{"local", []string{"--local"}, "can't load playbook"},
+		{"http url", []string{"--local", "--secrets.stash.url=http://example.com"}, "stash url has to be a full https url"},
+		{"no token", []string{"--local", "--secrets.stash.token="}, "stash token is not set"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := makePlaybook(makeOpts(tc.args...), "")
+			require.ErrorContains(t, err, tc.err)
+			assert.NotContains(t, err.Error(), "tkn")
+		})
+	}
+
+	t.Run("env", func(t *testing.T) {
+		t.Setenv("SPOT_SECRETS_PROVIDER", "stash")
+		t.Setenv("SPOT_SECRETS_STASH_URL", "https://stash.example.com")
+		t.Setenv("SPOT_SECRETS_STASH_TOKEN", "tkn")
+		var opts options
+		_, err := flags.ParseArgs(&opts, nil)
+		require.NoError(t, err)
+		assert.Equal(t, "stash", opts.SecretsProvider.Provider)
+		assert.Equal(t, "https://stash.example.com", opts.SecretsProvider.Stash.URL)
+		assert.Equal(t, "tkn", opts.SecretsProvider.Stash.Token)
+	})
+}

@@ -75,7 +75,7 @@ type options struct {
 
 // SecretsProvider defines secrets provider options, for all supported providers
 type SecretsProvider struct {
-	Provider string `long:"provider" env:"PROVIDER" description:"secret provider type" choice:"none" choice:"spot" choice:"vault" choice:"aws" choice:"ansible-vault" default:"none"`
+	Provider string `long:"provider" env:"PROVIDER" description:"secret provider type" choice:"none" choice:"spot" choice:"vault" choice:"aws" choice:"ansible-vault" choice:"stash" default:"none"`
 
 	Key  string `long:"key" env:"KEY" description:"secure key for spot secrets provider"`
 	Conn string `long:"conn" env:"CONN" description:"connection string for spot secrets provider" default:"spot.db"`
@@ -96,6 +96,11 @@ type SecretsProvider struct {
 		VaultPath   string `long:"path" env:"PATH" description:"path to the ansible-vault file"`
 		VaultSecret string `long:"secret" env:"SECRET" description:"secret string for decrypting ansible-vault file"`
 	} `group:"ansible-vault" namespace:"ansible" env-namespace:"ANSIBLE"`
+
+	Stash struct {
+		URL   string `long:"url" env:"URL" description:"stash url"`
+		Token string `long:"token" env:"TOKEN" description:"stash token"`
+	} `group:"stash" namespace:"stash" env-namespace:"STASH"`
 }
 
 var revision = "latest"
@@ -367,6 +372,11 @@ func makePlaybook(opts options, inventory string) (*config.PlayBook, []string, e
 			return secrets.NewAWSSecretsProvider(sopts.Aws.AccessKey, sopts.Aws.SecretKey, sopts.Aws.Region)
 		case "ansible-vault":
 			return secrets.NewAnsibleVaultProvider(sopts.AnsibleVault.VaultPath, sopts.AnsibleVault.VaultSecret)
+		case "stash":
+			if opts.KnownHosts == nil && !opts.Local {
+				return nil, errors.New("stash secrets provider requires --known-hosts")
+			}
+			return secrets.NewStashProvider(sopts.Stash.URL, sopts.Stash.Token)
 		}
 		log.Printf("[WARN] unknown secrets provider %q", sopts.Provider)
 		return &secrets.NoOpProvider{}, nil

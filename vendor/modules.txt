@@ -223,6 +223,9 @@ github.com/go-pkgz/fileutils/enum
 # github.com/go-pkgz/lgr v0.14.0
 ## explicit; go 1.21
 github.com/go-pkgz/lgr
+# github.com/go-pkgz/repeater/v2 v2.3.0
+## explicit; go 1.23
+github.com/go-pkgz/repeater/v2
 # github.com/go-pkgz/stringutils v1.3.0
 ## explicit; go 1.23
 github.com/go-pkgz/stringutils

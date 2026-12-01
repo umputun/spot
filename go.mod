@@ -9,6 +9,7 @@ require (
 	github.com/fatih/color v1.19.0
 	github.com/go-pkgz/fileutils v0.4.2
 	github.com/go-pkgz/lgr v0.14.0
+	github.com/go-pkgz/repeater/v2 v2.3.0
 	github.com/go-pkgz/stringutils v1.3.0
 	github.com/go-pkgz/syncs v1.4.0
 	github.com/go-sql-driver/mysql v1.11.0

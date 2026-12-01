@@ -195,14 +195,14 @@ Standalone helpers planned:
 
 Exports: `StashProvider`, `NewStashProvider` (both used by `cmd/spot`), `Get` (`config.SecretsProvider`)
 
-- [ ] constructor requires an https URL and a token; the client does not follow redirects
-- [ ] `location` escapes each segment and refuses an empty key, empty, `.` and `..` segments, and keys whose first segment is `history` or `subscribe`, which are other stash routes
-- [ ] `Get` retries within the limits above; every request inherits the total deadline, and when it ends, `Do` returns the context error, so the last failure comes from `Stats().LastError`
-- [ ] an oversized response, a `$ZK$` value and any non-200 status fail; errors carry the key and the status, never the body or the token
-- [ ] provider flags, and the run refuses to start with the stash provider and no `--known-hosts`, except with `--local`, before the playbook loads
-- [ ] `go.mod` gains only `repeater/v2`; each `Get` makes its own `Repeater`, which is not safe for concurrent use
-- [ ] tests: value, 401, 403, 404, 400, 500 without retry, 503 then success, transport error then success, deadline exhausted during a request and during the wait between requests, failed certificate check without retry, redirect without retry and with no location in the error, oversized body, `$ZK$`, bad keys, `history-service/db` accepted, `http` URL, empty token, no body or token in any error, startup refusal and its `--local` exemption; TLS tests replace only `client.Transport`, so the redirect refusal stays under test, and the deadline test uses `testing/synctest` with an in-memory `RoundTripper`
-- [ ] run tests - must pass before task 3
+- [x] constructor requires an https URL with an optional path only (no credentials, query or fragment, since the key is appended to it) and a token; the client does not follow redirects
+- [x] `location` escapes each segment and refuses an empty key, empty, `.` and `..` segments, and keys whose first segment is `history` or `subscribe`, which are other stash routes
+- [x] `Get` retries within the limits above; every request inherits the total deadline, and when it ends, `Do` returns the context error, so the last failure comes from `Stats().LastError`
+- [x] an oversized response, a `$ZK$` value and any non-200 status fail; errors carry the key and the status, never the body or the token
+- [x] provider flags, and the run refuses to start with the stash provider and no `--known-hosts`, except with `--local`, before the playbook loads
+- [x] `go.mod` gains only `repeater/v2`; each `Get` makes its own `Repeater`, which is not safe for concurrent use
+- [x] tests: value, 401, 403, 404, 400, 500 without retry, 503 then success, transport error then success, deadline exhausted during a request and during the wait between requests, failed certificate check without retry, redirect without retry and with no location in the error, oversized body, `$ZK$`, bad keys, `history-service/db` accepted, `http` URL, empty token, no body or token in any error, startup refusal and its `--local` exemption; TLS tests replace only `client.Transport`, so the redirect refusal stays under test, and the deadline test uses `testing/synctest` with an in-memory `RoundTripper`
+- [x] run tests - must pass before task 3
 
 ### Task 3: Write a private file over SFTP
 
