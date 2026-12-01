@@ -1461,11 +1461,15 @@ func Test_makeRunnerWithoutKey(t *testing.T) {
 	remoteTask := config.Task{Name: "t1", Commands: []config.Cmd{{Name: "c1", Script: "echo 1"}}}
 	localTask := config.Task{Name: "t2", Commands: []config.Cmd{{Name: "c2", Script: "echo 2", Options: config.CmdOptions{Local: true}}}}
 
+	taggedTask := config.Task{Name: "t3", Tags: []string{"build"}, Commands: localTask.Commands}
+	remoteTagged := config.Task{Name: "t4", Tags: []string{"deploy"}, Commands: remoteTask.Commands}
+
 	tests := []struct {
 		name    string
 		local   bool
 		gen     bool
 		adHoc   string
+		taskSel []string
 		tasks   []config.Task
 		wantErr string
 	}{
@@ -1474,11 +1478,20 @@ func Test_makeRunnerWithoutKey(t *testing.T) {
 		{name: "remote command requires key", tasks: []config.Task{localTask, remoteTask}, wantErr: "private key file"},
 		{name: "ad-hoc command requires key", adHoc: "echo 1", wantErr: "private key file"},
 		{name: "gen skips key lookup", gen: true, tasks: []config.Task{remoteTask}},
+		{name: "selected local task skips key lookup", taskSel: []string{"t2"}, tasks: []config.Task{localTask, remoteTask}},
+		{name: "selected remote task requires key", taskSel: []string{"t1"}, tasks: []config.Task{localTask, remoteTask},
+			wantErr: "private key file"},
+		{name: "one of selected tasks is remote", taskSel: []string{"t2", "t1"}, tasks: []config.Task{localTask, remoteTask},
+			wantErr: "private key file"},
+		{name: "selected tag of local task skips key lookup", taskSel: []string{"build"}, tasks: []config.Task{taggedTask, remoteTask}},
+		{name: "selected tag of remote task requires key", taskSel: []string{"deploy"}, tasks: []config.Task{localTask, remoteTagged},
+			wantErr: "private key file"},
+		{name: "unknown task is left to the run", taskSel: []string{"nope"}, tasks: []config.Task{localTask, remoteTask}},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			opts := options{Local: tt.local, GenEnable: tt.gen}
+			opts := options{Local: tt.local, GenEnable: tt.gen, TaskNames: tt.taskSel}
 			opts.PositionalArgs.AdHocCmd = tt.adHoc
 			_, err := makeRunner(opts, &config.PlayBook{Tasks: tt.tasks})
 			if tt.wantErr != "" {

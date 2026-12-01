@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -473,9 +474,9 @@ func makeRunner(opts options, pbook *config.PlayBook) (*runner.Process, error) {
 	return &r, nil
 }
 
-// needsSSHKey reports whether the run can connect over ssh. local mode, --gen and a playbook made
-// only of local commands never do. an ad-hoc command counts as remote, its task is built after the
-// runner, and it runs ahead of --gen in run.
+// needsSSHKey reports whether the run can connect over ssh. local mode, --gen and tasks made only of
+// local commands never do. only the selected tasks count, all of them if none is selected. an ad-hoc
+// command counts as remote, its task is built after the runner, and it runs ahead of --gen in run.
 func needsSSHKey(opts options, pbook *config.PlayBook) bool {
 	if opts.Local {
 		return false
@@ -486,7 +487,14 @@ func needsSSHKey(opts options, pbook *config.PlayBook) bool {
 	if opts.GenEnable {
 		return false
 	}
+	selected, err := resolveTaskNames(opts.TaskNames, pbook)
+	if err != nil {
+		return false // runTasks fails on the same error before any connection
+	}
 	for _, tsk := range pbook.Tasks {
+		if len(selected) > 0 && !slices.Contains(selected, tsk.Name) {
+			continue
+		}
 		for _, cmd := range tsk.Commands {
 			if !cmd.Options.Local {
 				return true
