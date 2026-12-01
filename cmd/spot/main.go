@@ -42,6 +42,7 @@ type options struct {
 	ForwardSSHAgent bool          `long:"forward-ssh-agent" env:"SPOT_FORWARD_SSH_AGENT" description:"use forward-ssh-agent"`
 	SSHShell        string        `long:"shell" env:"SPOT_SHELL" description:"enforce non-default shell to use for ssh" default:""`
 	SSHTempDir      string        `long:"temp" env:"SPOT_TEMP" description:"temporary directory for ssh" default:""`
+	KnownHosts      *string       `long:"known-hosts" env:"SPOT_KNOWN_HOSTS" description:"known_hosts file to verify ssh host keys"`
 
 	// overrides
 	Inventory string            `short:"i" long:"inventory" description:"inventory file or url [$SPOT_INVENTORY]"`
@@ -425,6 +426,18 @@ func makeRunner(opts options, pbook *config.PlayBook) (*runner.Process, error) {
 
 	if opts.ForwardSSHAgent {
 		connector = connector.WithAgentForwarding()
+	}
+
+	// a pointer tells an empty value from an absent one: it fails to load, so an unset shell variable
+	// can't turn the check off
+	if opts.KnownHosts != nil && !opts.Local {
+		knownHosts, err := expandPath(*opts.KnownHosts)
+		if err != nil {
+			return nil, fmt.Errorf("can't expand known hosts path %q: %w", *opts.KnownHosts, err)
+		}
+		if connector, err = connector.WithKnownHosts(knownHosts); err != nil {
+			return nil, fmt.Errorf("can't set host key verification: %w", err)
+		}
 	}
 
 	r := runner.Process{

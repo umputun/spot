@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jessevdk/go-flags"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
@@ -1314,4 +1315,66 @@ func Test_makeRunnerLocalWithoutKey(t *testing.T) {
 
 	_, err := makeRunner(options{Local: true}, &config.PlayBook{})
 	require.NoError(t, err)
+}
+
+func Test_makeRunnerKnownHosts(t *testing.T) {
+	home := t.TempDir()
+	orig := userProvider
+	defer func() { userProvider = orig }()
+	userProvider = &mockUserInfoProvider{user: &user.User{Username: "test", HomeDir: home}}
+	require.NoError(t, os.WriteFile(filepath.Join(home, "known_hosts"), nil, 0o600))
+
+	tests := []struct {
+		name string
+		opts options
+		err  string
+	}{
+		{"home dir expanded", options{SSHKey: "testdata/test_ssh_key", KnownHosts: new("~/known_hosts")}, ""},
+		{"missing file", options{SSHKey: "testdata/test_ssh_key", KnownHosts: new("~/missing")}, filepath.Join(home, "missing")},
+		{"empty value", options{SSHKey: "testdata/test_ssh_key", KnownHosts: new("")}, "no such file or directory"},
+		{"empty value in local mode", options{Local: true, KnownHosts: new("")}, ""},
+		{"missing file is not loaded in local mode", options{Local: true, KnownHosts: new("~/missing")}, ""},
+		{"not set", options{SSHKey: "testdata/test_ssh_key"}, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := makeRunner(tc.opts, &config.PlayBook{})
+			if tc.err != "" {
+				require.ErrorContains(t, err, "can't load known hosts")
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func Test_knownHostsFlag(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		env  *string
+		want *string
+	}{
+		{"not set", nil, nil, nil},
+		{"flag", []string{"--known-hosts=file1"}, nil, new("file1")},
+		{"env", nil, new("file2"), new("file2")},
+		{"flag over env", []string{"--known-hosts=file1"}, new("file2"), new("file1")},
+		{"empty flag", []string{"--known-hosts="}, nil, new("")},
+		{"empty flag as a separate argument", []string{"--known-hosts", ""}, nil, new("")},
+		{"empty env", nil, new(""), new("")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("SPOT_KNOWN_HOSTS", "")
+			require.NoError(t, os.Unsetenv("SPOT_KNOWN_HOSTS"))
+			if tc.env != nil {
+				t.Setenv("SPOT_KNOWN_HOSTS", *tc.env)
+			}
+			var opts options
+			_, err := flags.ParseArgs(&opts, tc.args)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, opts.KnownHosts)
+		})
+	}
 }

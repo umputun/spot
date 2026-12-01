@@ -3,13 +3,18 @@ package executor
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"encoding/pem"
 	"log"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 func TestConnector_String(t *testing.T) {
@@ -224,6 +230,146 @@ func TestConnector_preferKey(t *testing.T) {
 			assert.Equal(t, signers, in, "input must not be modified")
 		})
 	}
+}
+
+func TestConnector_WithKnownHosts(t *testing.T) {
+	edKey, ecKey, rsaKey, otherKey := hostSigner(t, "ed25519"), hostSigner(t, "ecdsa"), hostSigner(t, "rsa"), hostSigner(t, "ed25519")
+	addr := startTestSSHServer(t, edKey, ecKey, rsaKey)
+	edOnly := startTestSSHServer(t, edKey)
+	line := func(host string, key ssh.Signer) string { return knownhosts.Line([]string{host}, key.PublicKey()) }
+	hashed := knownhosts.HashHostname(knownhosts.Normalize(addr)) + " " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(edKey.PublicKey())))
+	bare, _, err := net.SplitHostPort(addr)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name, addr string
+		lines      []string
+		err        string
+	}{
+		{"known host, all keys recorded", addr, []string{line(addr, edKey), line(addr, ecKey), line(addr, rsaKey)}, ""},
+		{"only ed25519 recorded", addr, []string{line(addr, edKey)}, ""},
+		{"only ecdsa recorded", addr, []string{line(addr, ecKey)}, ""},
+		{"only rsa recorded", addr, []string{line(addr, rsaKey)}, ""},
+		{"hashed entry", addr, []string{hashed}, ""},
+		{"malformed line next to a valid one", addr, []string{"garbage", line(addr, edKey)}, ""},
+		{"unknown host", addr, []string{line("example.com", edKey)}, "knownhosts: key is unknown"},
+		{"changed key of the same type", edOnly, []string{line(edOnly, otherKey)}, "knownhosts: key mismatch"},
+		{"recorded key type not served", edOnly, []string{line(edOnly, rsaKey)}, "no common algorithm for host key"},
+		{"entry without the non-standard port", addr, []string{line(bare, edKey)}, "knownhosts: key is unknown"},
+		{"cert authority entry", edOnly, []string{"@cert-authority " + line(edOnly, otherKey)}, "knownhosts: key mismatch"},
+		{"revoked key", edOnly, []string{line(edOnly, edKey), "@revoked " + line("*", edKey)}, "knownhosts: key is revoked"},
+		{"empty file", addr, nil, "knownhosts: key is unknown"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			c, err := NewConnector(writeKey(t, t.TempDir(), "key", genEd25519(t), "", false), 10*time.Second, MakeLogs(true, false, nil))
+			require.NoError(t, err)
+			c, err = c.WithKnownHosts(writeKnownHosts(t, tc.lines...))
+			require.NoError(t, err)
+
+			sess, err := c.Connect(t.Context(), tc.addr, "h1", "test")
+			if tc.err != "" {
+				require.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, sess.Close())
+		})
+	}
+
+	t.Run("option not set accepts any key", func(t *testing.T) {
+		c, err := NewConnector(writeKey(t, t.TempDir(), "key", genEd25519(t), "", false), 10*time.Second, MakeLogs(true, false, nil))
+		require.NoError(t, err)
+		sess, err := c.Connect(t.Context(), addr, "h1", "test")
+		require.NoError(t, err)
+		require.NoError(t, sess.Close())
+	})
+
+	t.Run("missing file", func(t *testing.T) {
+		_, err := (&Connector{}).WithKnownHosts(filepath.Join(t.TempDir(), "missing"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+		require.ErrorContains(t, err, "can't load known hosts")
+	})
+
+	t.Run("malformed lines only", func(t *testing.T) {
+		_, err := (&Connector{}).WithKnownHosts(writeKnownHosts(t, "garbage", "more garbage"))
+		require.ErrorContains(t, err, "no valid entries")
+	})
+}
+
+func TestConnector_hostKeyAlgorithms(t *testing.T) {
+	const host = "example.com:22"
+	edKey, edKey2, rsaKey := hostSigner(t, "ed25519"), hostSigner(t, "ed25519"), hostSigner(t, "rsa")
+	file := writeKnownHosts(t, knownhosts.Line([]string{host}, rsaKey.PublicKey()),
+		knownhosts.Line([]string{host}, edKey.PublicKey()), knownhosts.Line([]string{host}, edKey2.PublicKey()))
+	c, err := (&Connector{}).WithKnownHosts(file)
+	require.NoError(t, err)
+	remote := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 22}
+
+	assert.Equal(t, []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoED25519}, c.hostKeyAlgorithms(host, remote))
+	assert.Empty(t, c.hostKeyAlgorithms("other.com:22", remote))
+}
+
+func startTestSSHServer(t *testing.T, hostKeys ...ssh.Signer) (addr string) {
+	t.Helper()
+	conf := &ssh.ServerConfig{
+		PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return &ssh.Permissions{}, nil },
+	}
+	for _, k := range hostKeys {
+		conf.AddHostKey(k)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { ln.Close() })
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				sc, chans, reqs, err := ssh.NewServerConn(conn, conf)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				go func() {
+					for ch := range chans {
+						_ = ch.Reject(ssh.Prohibited, "no channels")
+					}
+				}()
+				_ = sc.Wait()
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func hostSigner(t *testing.T, kind string) ssh.Signer {
+	t.Helper()
+	var key crypto.Signer
+	var err error
+	switch kind {
+	case "ecdsa":
+		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case "rsa":
+		key, err = rsa.GenerateKey(rand.Reader, 2048)
+	default:
+		key = genEd25519(t)
+	}
+	require.NoError(t, err)
+	signer, err := ssh.NewSignerFromSigner(key)
+	require.NoError(t, err)
+	return signer
+}
+
+func writeKnownHosts(t *testing.T, lines ...string) (file string) {
+	t.Helper()
+	file = filepath.Join(t.TempDir(), "known_hosts")
+	require.NoError(t, os.WriteFile(file, []byte(strings.Join(lines, "\n")), 0o600))
+	return file
 }
 
 // startTestAgent serves an in-memory agent holding keys, in the given order, and points SSH_AUTH_SOCK at it.

@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 func TestExecuter_UploadAndDownload(t *testing.T) {
@@ -699,6 +700,26 @@ func TestRemote_CloseNoSession(t *testing.T) {
 	sess := &Remote{}
 	err := sess.Close()
 	assert.NoError(t, err)
+}
+
+func TestRemote_HostVerified(t *testing.T) {
+	hostKey := hostSigner(t, "ed25519")
+	addr := startTestSSHServer(t, hostKey)
+	c, err := NewConnector(writeKey(t, t.TempDir(), "key", genEd25519(t), "", false), 10*time.Second, MakeLogs(true, false, nil))
+	require.NoError(t, err)
+
+	sess, err := c.Connect(t.Context(), addr, "h1", "test")
+	require.NoError(t, err)
+	defer sess.Close()
+	assert.False(t, sess.HostVerified())
+
+	c, err = c.WithKnownHosts(writeKnownHosts(t, knownhosts.Line([]string{addr}, hostKey.PublicKey())))
+	require.NoError(t, err)
+	verified, err := c.Connect(t.Context(), addr, "h1", "test")
+	require.NoError(t, err)
+	defer verified.Close()
+	assert.True(t, verified.HostVerified())
+	assert.False(t, sess.HostVerified())
 }
 
 func TestExecuter_findUnmatchedFiles(t *testing.T) {

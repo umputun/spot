@@ -160,13 +160,13 @@ Standalone helpers planned: none
 
 Exports: `WithKnownHosts` (called by `makeRunner` in `cmd/spot`), `HostVerified` (called by `pkg/runner`)
 
-- [ ] `WithKnownHosts` loads the file into `Connector.hostKeyCallback`; `sshConfig` is unchanged and `sshClient` sets `HostKeyCallback` and `HostKeyAlgorithms` on the config it returns, where `host` and `conn.RemoteAddr()` are in scope; without the option the connector accepts any key as today
-- [ ] offered host key algorithms come from the recorded keys of the dialed `host:port` (`KeyError.Want` of a throwaway key), deduplicated, with `ssh-rsa` expanded to `rsa-sha2-512` and `rsa-sha2-256`
-- [ ] `Remote.hostVerified` carries whether its connection was verified
-- [ ] `--known-hosts` flag with `SPOT_KNOWN_HOSTS`, `~` expanded, an unreadable file fails before any connection; not loaded with `--local`, which makes none
-- [ ] vendor only adds `ssh/knownhosts`; `go.mod` is unchanged by this task
-- [ ] tests: known host, unknown host, changed key, two key types with one recorded, RSA key recorded (`ssh-rsa` expansion), no option set, hashed entry, non-standard port, missing file, file with malformed lines only (fails on load), empty file (loads, every host is unknown), `~` expansion, `--local` with a missing file, `HostVerified` on and off
-- [ ] run tests - must pass before task 2
+- [x] `WithKnownHosts` loads the file into `Connector.hostKeyCallback`; `sshConfig` is unchanged and `sshClient` sets `HostKeyCallback` and `HostKeyAlgorithms` on the config it returns, where `host` and `conn.RemoteAddr()` are in scope; without the option the connector accepts any key as today
+- [x] offered host key algorithms come from the recorded keys of the dialed `host:port` (`KeyError.Want` of a throwaway key), deduplicated, with `ssh-rsa` expanded to `rsa-sha2-512` and `rsa-sha2-256`
+- [x] `Remote.hostVerified` carries whether its connection was verified
+- [x] `--known-hosts` flag with `SPOT_KNOWN_HOSTS`, `~` expanded, an unreadable file or an empty value (an unset shell variable) fails before any connection, only an absent option turns the check off; not loaded with `--local`, which makes none
+- [x] vendor only adds `ssh/knownhosts`; `go.mod` is unchanged by this task
+- [x] tests: known host, unknown host, changed key, two key types with one recorded, RSA key recorded (`ssh-rsa` expansion), no option set, hashed entry, non-standard port, missing file, file with malformed lines only (fails on load), empty file (loads, every host is unknown), `~` expansion, empty and absent values from the flag and the environment, `--local` with a missing file, `HostVerified` on and off
+- [x] run tests - must pass before task 2
 
 ### Task 2: Add the stash secrets provider
 

@@ -18,10 +18,16 @@ import (
 
 // Remote executes commands on remote server, via ssh. Not thread-safe.
 type Remote struct {
-	client   *ssh.Client
-	hostAddr string
-	hostName string
-	logs     Logs
+	client       *ssh.Client
+	hostAddr     string
+	hostName     string
+	logs         Logs
+	hostVerified bool
+}
+
+// HostVerified reports whether the host key of this connection was verified against known hosts.
+func (ex *Remote) HostVerified() bool {
+	return ex.hostVerified
 }
 
 // Close connection to remote server.
