@@ -545,6 +545,31 @@ func Test_runGen_goTmplFile(t *testing.T) {
 	}
 }
 
+func Test_runGen_stdoutPipe(t *testing.T) {
+	defer setupLog(true)
+	opts := options{
+		SSHUser:      "test",
+		SSHKey:       "testdata/test_ssh_key",
+		PlaybookFile: "testdata/conf.yml",
+		TaskNames:    []string{"task1"},
+		Targets:      []string{"dev"},
+		SecretsProvider: SecretsProvider{
+			Provider: "spot",
+			Conn:     "testdata/test-secrets.db",
+			Key:      "1234567890",
+		},
+		Inventory: "testdata/inventory.yml",
+		GenEnable: true,
+		GenOutput: "stdout",
+	}
+
+	var err error
+	out := captureStdout(func() { err = run(opts) })
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"Name":"dev1","Host":"dev1.umputun.dev","Port":22,"User":"test","Tags":null},
+		{"Name":"dev2","Host":"dev2.umputun.dev","Port":22,"User":"test","Tags":null}]`, out)
+}
+
 func Test_setupLogMasksLongestSecretFirst(t *testing.T) {
 	oldStdout := os.Stdout
 	r, w, err := os.Pipe()

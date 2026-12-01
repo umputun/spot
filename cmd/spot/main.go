@@ -315,6 +315,9 @@ func runGen(opts options, r *runner.Process) (err error) {
 	if err != nil {
 		return fmt.Errorf("can't generate report: %w", err)
 	}
+	if wr == os.Stdout {
+		return nil // stdout can be a pipe, and syncing a pipe fails
+	}
 	if err = wr.Sync(); err != nil {
 		return fmt.Errorf("can't sync report: %w", err)
 	}
