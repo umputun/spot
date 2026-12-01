@@ -1174,10 +1174,10 @@ Spot supports AWS Secrets Manager as a secrets provider. To use it, a user needs
 
 - `--secrets.provider=aws`: selects the AWS Secrets Manager secrets provider.
 - `--secrets.aws.region` or `$SPOT_SECRETS_AWS_REGION`: the AWS region to use for authentication.
-- `--secrets.aws.access-key` or `$SPOT_SECRETS_AWS_ACCESS_KEY`: the AWS access key to use for authentication.
-- `--secrets.aws.secret-key` or `$SPOT_SECRETS_AWS_SECRET_KEY`: the AWS secret key to use for authentication.
+- `--secrets.aws.access-key` or `$SPOT_SECRETS_AWS_ACCESS_KEY`: the AWS access key to use for authentication. Optional, see the note below.
+- `--secrets.aws.secret-key` or `$SPOT_SECRETS_AWS_SECRET_KEY`: the AWS secret key to use for authentication. Required with the access key.
 
-note: by default, the AWS Secrets Manager secrets provider will use the default AWS credential. This means that the provider will use the credentials from the environment variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. 
+note: if neither the access key nor the secret key is set, the AWS Secrets Manager secrets provider uses the [default AWS credentials](https://docs.aws.amazon.com/sdkref/latest/guide/standardized-credentials.html), such as the environment variables `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, a shared credentials file or an instance role.
 
 ### Ansible Vault Secrets Provider
 

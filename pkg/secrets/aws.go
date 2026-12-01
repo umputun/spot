@@ -20,12 +20,15 @@ type secretsmanagerClient interface {
 	GetSecretValue(ctx context.Context, params *secretsmanager.GetSecretValueInput, optFns ...func(*secretsmanager.Options)) (*secretsmanager.GetSecretValueOutput, error)
 }
 
-// NewAWSSecretsProvider creates a new instance of AWSSecretsProvider
+// NewAWSSecretsProvider creates a new instance of AWSSecretsProvider.
+// With both keys empty the default aws credentials are used.
 func NewAWSSecretsProvider(accessKeyID, secretAccessKey, region string) (*AWSSecretsProvider, error) {
-	cfg, err := config.LoadDefaultConfig(context.Background(),
-		config.WithRegion(region),
-		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(accessKeyID, secretAccessKey, "")))
-
+	opts := []func(*config.LoadOptions) error{config.WithRegion(region)}
+	if accessKeyID != "" || secretAccessKey != "" {
+		static := credentials.NewStaticCredentialsProvider(accessKeyID, secretAccessKey, "")
+		opts = append(opts, config.WithCredentialsProvider(static))
+	}
+	cfg, err := config.LoadDefaultConfig(context.Background(), opts...)
 	if err != nil {
 		return nil, fmt.Errorf("error creating aws config: %w", err)
 	}
