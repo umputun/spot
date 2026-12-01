@@ -461,13 +461,15 @@ func (ex *Remote) installPrivateFile(ctx context.Context, client *sftp.Client, r
 // newSftpSession opens a per-call sftp client over its own ssh session and returns both. Closing the
 // returned ssh session tears down the channel from outside the sftp mutex, which aborts an in-flight
 // transfer even when a write is stalled with the mutex held; closing the sftp client would instead block
-// on that same mutex. The caller must close both (the sftp client first, then the session).
-// sftpCancelGrace bounds how long a canceled transfer waits for its copy goroutine to unblock after the
-// ssh session is closed. A responsive peer aborts in milliseconds; this grace bounds an app-level wedge
-// (a peer that stops draining the window and ignores the channel close) so it cannot hang the deploy, and
-// past it we return and leave cleanup to the connection teardown. A transport-level wedge (send buffer
-// full, peer host gone, no write deadline) can still block session.Close itself before the grace starts;
-// fully bounding that needs a net.Conn write deadline or ssh keepalive and is left to a follow-up.
+// on that same mutex. The caller must close both, and never close the client where blocking is not allowed,
+// as its Close takes that mutex and waits for the peer.
+// sftpCancelGrace bounds how long a canceled transfer waits for its goroutine. Upload and download close
+// the ssh session first, WritePrivateFile closes it after the wait, so it can remove its staging directory.
+// A responsive peer aborts in milliseconds; this grace bounds an app-level wedge (a peer that stops draining
+// the window and ignores the channel close) so it cannot hang the deploy, and past it we return and leave
+// cleanup to the connection teardown. A transport-level wedge (send buffer full, peer host gone, no write
+// deadline) can still block session.Close itself, outside the grace; fully bounding that needs a net.Conn
+// write deadline or ssh keepalive.
 const sftpCancelGrace = 5 * time.Second
 
 func newSftpSession(client *ssh.Client, opts ...sftp.ClientOption) (*sftp.Client, *ssh.Session, error) {

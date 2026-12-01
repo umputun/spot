@@ -47,7 +47,8 @@ type PlayBook struct {
 	lazySecrets     *lazySecrets
 }
 
-// SecretsProvider defines interface for secrets providers
+// SecretsProvider defines interface for secrets providers.
+// Get can be called concurrently for different keys.
 type SecretsProvider interface {
 	Get(key string) (string, error)
 }

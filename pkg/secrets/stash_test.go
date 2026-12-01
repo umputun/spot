@@ -36,6 +36,11 @@ func TestNewStashProvider(t *testing.T) {
 		{"fragment", "https://example.com/stash#marker", "tkn", "stash url can't have credentials, query or fragment"},
 		{"credentials", "https://marker:marker@example.com", "tkn", "stash url can't have credentials, query or fragment"},
 		{"empty token", "https://stash.example.com", "", "stash token is not set"},
+		{"tab inside token", "https://stash.example.com", "tk\tn", ""},
+		{"token with newline", "https://stash.example.com", "marker\n", "stash token has characters not allowed in a header"},
+		{"token with carriage return", "https://stash.example.com", "marker\r", "stash token has characters not allowed in a header"},
+		{"token with nul", "https://stash.example.com", "mark\x00er", "stash token has characters not allowed in a header"},
+		{"token with delete", "https://stash.example.com", "marker\x7f", "stash token has characters not allowed in a header"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

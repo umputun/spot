@@ -807,6 +807,27 @@ copy:
 	}
 }
 
+func TestCmd_yamlRoundTrip(t *testing.T) {
+	tbl := []struct {
+		name string
+		cmd  Cmd
+	}{
+		{"script", Cmd{Name: "c1", Script: "ls"}},
+		{"secrets_file", Cmd{Name: "c1", SecretsFile: &SecretsFileInternal{Dest: "/srv/.env", Vars: []SecretsFileVar{{Name: "A", Key: "k"}}}}},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := yaml.Marshal(tt.cmd)
+			require.NoError(t, err)
+			var res Cmd
+			require.NoError(t, yaml.Unmarshal(data, &res))
+			require.NoError(t, res.validate())
+			assert.Equal(t, tt.cmd.Script, res.Script)
+			assert.Equal(t, tt.cmd.SecretsFile, res.SecretsFile)
+		})
+	}
+}
+
 func TestCmd_validate(t *testing.T) {
 	validFile := &SecretsFileInternal{Dest: "/srv/app/.env", Vars: []SecretsFileVar{{Name: "A", Key: "k"}}}
 	tbl := []struct {

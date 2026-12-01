@@ -42,6 +42,10 @@ func NewStashProvider(baseURL, token string) (*StashProvider, error) {
 	if token == "" {
 		return nil, errors.New("stash token is not set")
 	}
+	// net/http refuses such a header without sending anything, which looks like a temporary failure
+	if strings.ContainsFunc(token, func(r rune) bool { return r < ' ' && r != '\t' || r == 0x7f }) {
+		return nil, errors.New("stash token has characters not allowed in a header")
+	}
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return &StashProvider{baseURL: strings.TrimSuffix(baseURL, "/"), token: token, client: client}, nil
 }

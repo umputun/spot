@@ -26,8 +26,8 @@ type Cmd struct {
 	Delete      DeleteInternal       `yaml:"delete" toml:"delete"`
 	MDelete     []DeleteInternal     `yaml:"mdelete" toml:"mdelete"` // multiple delete commands, implemented internally
 	Wait        WaitInternal         `yaml:"wait" toml:"wait"`
-	Line        LineInternal         `yaml:"line" toml:"line"`                 // line manipulation command
-	SecretsFile *SecretsFileInternal `yaml:"secrets_file" toml:"secrets_file"` // a pointer, to tell an empty block from no block
+	Line        LineInternal         `yaml:"line" toml:"line"`                           // line manipulation command
+	SecretsFile *SecretsFileInternal `yaml:"secrets_file,omitempty" toml:"secrets_file"` // a pointer, to tell an empty block from no block
 	Script      string               `yaml:"script" toml:"script,multiline"`
 	Echo        string               `yaml:"echo" toml:"echo"`
 	Environment map[string]string    `yaml:"env" toml:"env"`
@@ -420,7 +420,7 @@ func (cmd *Cmd) UnmarshalYAML(unmarshal func(any) error) error {
 	structValue := reflect.ValueOf(cmd).Elem()
 	for i := 0; i < structType.NumField(); i++ {
 		field := structType.Field(i)
-		fieldName := field.Tag.Get("yaml")
+		fieldName, _, _ := strings.Cut(field.Tag.Get("yaml"), ",")
 
 		// skip special fields, fields without yaml tag or with "-"
 		if isSpecialFld(fieldName) || fieldName == "" || fieldName == "-" {

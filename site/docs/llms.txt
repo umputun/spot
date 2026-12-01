@@ -740,10 +740,10 @@ spot --secrets.provider=ansible-vault \
 spot --secrets.provider=stash \
      --secrets.stash.url=https://stash.example.com \
      --secrets.stash.token=$STASH_TOKEN \
-     --known-hosts=~/.ssh/known_hosts
+     --known-hosts=known_hosts
 ```
 
-Requires `--known-hosts`, unless `--local` is set. Stash encrypts at rest only keys with a `secrets` path segment, when its encrypted storage is enabled. Prefer `secrets_file`: with `options.secrets` only flat key names work, and values are read on load, dry runs included, and passed in the command line or a temp script.
+Requires `--known-hosts`, unless `--local` is set. Use a file with raw host keys, without `@cert-authority` lines matching the hosts: those can make a host with a valid key fail with a key mismatch. Stash encrypts at rest only keys with a `secrets` path segment, when its encrypted storage is enabled. Prefer `secrets_file`: with `options.secrets` only flat key names work, and values are read on load, dry runs included, and passed in the command line or a temp script.
 
 ### Using Secrets in Playbook
 
@@ -991,7 +991,7 @@ spot -o command-name -t prod
 - Two formats: full (multiple tasks/targets) and simplified (single task)
 - Commands execute sequentially within a task
 - Use `--concurrent=N` for parallel execution across hosts
-- Secrets are never shown in output
+- Secrets loaded with `options.secrets` are masked in output, values installed by `secrets_file` are not
 - `--dry` is safe way to test playbooks
 - Variables use `{VAR}`, `${VAR}`, or `$VAR` syntax
 - Relative paths resolve from current working directory, not playbook location
