@@ -288,13 +288,12 @@ Exports: `SecretsFileInternal`, `Render`, `Secret` (used by `pkg/runner`), `Secr
 - [x] documentation: command, provider, `--known-hosts`, the limits of `options.secrets` with stash (flat names, read at load, dry runs included, argv and temp scripts; only keys with a `secrets` segment are encrypted by stash), no masking of later output, `dst` in an existing directory only trusted users can write to, and install placed before stop or recreate, unconditional or sharing their `cond`, `only_on` and filters (a skipped install succeeds), with no `ignore_errors` and no stop or recreate in `on_exit`; a `field` needs a JSON string value, known_hosts has to hold the raw keys of the hosts, `@cert-authority` is not supported, and unparsable lines are skipped; the sentence on which commands take `cond` in README and llms.txt lists `script`, `echo`, `line` and `secrets_file`, which closes `docs/backlog/docs-say-cond-works-only-with-script-and-echo.md` (delete it); the man page stays with its backlog item; then `make prep-site`
 - [x] verify every requirement in Overview and every row of the decisions table
 - [x] run the full completion sequence: `gofmt`, `go generate ./...`, `unfuck-ai-comments run --fmt --skip=mocks ./...`, `golangci-lint run --max-issues-per-linter=0 --max-same-issues=0`, `go test -race ./...`; coverage of new code at 80% or more
-- [ ] move this plan to `docs/plans/completed/`
+- [x] move this plan to `docs/plans/completed/`
 
 ## Post-Completion
 *Informational, no checkboxes*
 
 - the work pilot confirms that the target SFTP server supports `posix-rename@openssh.com`, that the ssh user can write to the env file directory, and that compose of the version in use reads the file
 - callers serialize overlapping deploys of one workload
-- existing limits of other providers, not changed here: an AWS secret stored as binary panics (`pkg/secrets/aws.go`), a null ansible-vault value reads as `<nil>` (`pkg/secrets/ansible_vault.go`)
 
 Smells pre-check: 11 items fixed before save (no hard-limit violations; mock name, unpinned contract shapes, file placement, cancellation, justifications)
