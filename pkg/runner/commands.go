@@ -48,6 +48,9 @@ type execCmd struct {
 	sshShell  string
 	sshTmpDir string
 	onExit    string
+	dry       bool
+	secret    func(key string) (string, error)
+	writer    privateWriter // nil without a connection
 }
 
 type execCmdResp struct {
@@ -711,6 +714,45 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 	}
 
 	resp.details = fmt.Sprintf(" {line: %s, %s: %s}", file, operation, match)
+	return resp, nil
+}
+
+// SecretsFile installs a compose env file with values from the secrets provider on a target host. Nothing is
+// read before the host is known to be verified and the condition passed, and nothing is read on a dry run.
+func (ec *execCmd) SecretsFile(ctx context.Context) (resp execCmdResp, err error) {
+	dst, vars := ec.cmd.SecretsFile.Dest, ec.cmd.SecretsFile.Vars
+	resp.details = fmt.Sprintf(" {secrets_file: %s, vars: %d}", dst, len(vars))
+	if ec.dry {
+		return resp, nil
+	}
+	if ec.writer == nil {
+		return resp, ec.errorFmt("can't install secrets file %s, it needs a remote host", dst)
+	}
+	if !ec.writer.HostVerified() {
+		return resp, ec.errorFmt("can't install secrets file %s on %s, it requires --known-hosts", dst, ec.hostAddr)
+	}
+
+	cond, err := ec.checkCondition(ctx)
+	if err != nil {
+		return resp, err
+	}
+	if !cond {
+		resp.details = fmt.Sprintf(" {skip: %s}", ec.cmd.Name)
+		return resp, nil
+	}
+
+	content, err := ec.cmd.SecretsFile.Render(func(key string) (string, error) {
+		if e := ctx.Err(); e != nil {
+			return "", e
+		}
+		return ec.secret(key)
+	})
+	if err != nil {
+		return resp, ec.errorFmt("can't make secrets file %s for %s: %w", dst, ec.hostAddr, err)
+	}
+	if err = ec.writer.WritePrivateFile(ctx, dst, content); err != nil {
+		return resp, ec.errorFmt("can't install secrets file on %s: %w", ec.hostAddr, err)
+	}
 	return resp, nil
 }
 

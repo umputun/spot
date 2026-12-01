@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,22 +18,23 @@ import (
 
 // Cmd defines a single command. Yaml parsing is custom, because we want to allow "copy" to accept both single and multiple values
 type Cmd struct {
-	Name        string            `yaml:"name" toml:"name"`
-	Copy        CopyInternal      `yaml:"copy" toml:"copy"`
-	MCopy       []CopyInternal    `yaml:"mcopy" toml:"mcopy"` // multiple copy commands, implemented internally
-	Sync        SyncInternal      `yaml:"sync" toml:"sync"`
-	MSync       []SyncInternal    `yaml:"msync" toml:"msync"` // multiple sync commands, implemented internally
-	Delete      DeleteInternal    `yaml:"delete" toml:"delete"`
-	MDelete     []DeleteInternal  `yaml:"mdelete" toml:"mdelete"` // multiple delete commands, implemented internally
-	Wait        WaitInternal      `yaml:"wait" toml:"wait"`
-	Line        LineInternal      `yaml:"line" toml:"line"` // line manipulation command
-	Script      string            `yaml:"script" toml:"script,multiline"`
-	Echo        string            `yaml:"echo" toml:"echo"`
-	Environment map[string]string `yaml:"env" toml:"env"`
-	Options     CmdOptions        `yaml:"options" toml:"options,omitempty"`
-	Condition   string            `yaml:"cond" toml:"cond,omitempty"`
-	Register    []string          `yaml:"register" toml:"register"` // register variables from command
-	OnExit      string            `yaml:"on_exit" toml:"on_exit"`   // script to run on exit
+	Name        string               `yaml:"name" toml:"name"`
+	Copy        CopyInternal         `yaml:"copy" toml:"copy"`
+	MCopy       []CopyInternal       `yaml:"mcopy" toml:"mcopy"` // multiple copy commands, implemented internally
+	Sync        SyncInternal         `yaml:"sync" toml:"sync"`
+	MSync       []SyncInternal       `yaml:"msync" toml:"msync"` // multiple sync commands, implemented internally
+	Delete      DeleteInternal       `yaml:"delete" toml:"delete"`
+	MDelete     []DeleteInternal     `yaml:"mdelete" toml:"mdelete"` // multiple delete commands, implemented internally
+	Wait        WaitInternal         `yaml:"wait" toml:"wait"`
+	Line        LineInternal         `yaml:"line" toml:"line"`                 // line manipulation command
+	SecretsFile *SecretsFileInternal `yaml:"secrets_file" toml:"secrets_file"` // a pointer, to tell an empty block from no block
+	Script      string               `yaml:"script" toml:"script,multiline"`
+	Echo        string               `yaml:"echo" toml:"echo"`
+	Environment map[string]string    `yaml:"env" toml:"env"`
+	Options     CmdOptions           `yaml:"options" toml:"options,omitempty"`
+	Condition   string               `yaml:"cond" toml:"cond,omitempty"`
+	Register    []string             `yaml:"register" toml:"register"` // register variables from command
+	OnExit      string               `yaml:"on_exit" toml:"on_exit"`   // script to run on exit
 
 	Secrets    map[string]string `yaml:"-" toml:"-"` // loaded secrets, filled by playbook
 	SSHShell   string            `yaml:"-" toml:"-"` // shell to use for ssh commands, filled by playbook
@@ -440,6 +442,11 @@ func (cmd *Cmd) UnmarshalYAML(unmarshal func(any) error) error {
 		}
 	}
 
+	// a bare "secrets_file:" decodes to nil, the same as no command at all
+	if _, ok := asMap["secrets_file"]; ok && cmd.SecretsFile == nil {
+		cmd.SecretsFile = &SecretsFileInternal{}
+	}
+
 	// set defaults and validate copy direction
 	if cmd.Copy.Source != "" && cmd.Copy.Dest != "" {
 		if cmd.Copy.Direction == "" {
@@ -463,8 +470,8 @@ func (cmd *Cmd) UnmarshalYAML(unmarshal func(any) error) error {
 	return nil
 }
 
-// validate checks if a Cmd has the exactly one command type set (script, copy, mcopy, delete, sync, wait, line or echo)
-// and returns an error if there are either multiple command types set or none set.
+// validate checks if a Cmd has the exactly one command type set (script, copy, mcopy, delete, sync, wait, line, echo
+// or secrets_file) and returns an error if there are either multiple command types set or none set.
 func (cmd *Cmd) validate() error {
 	cmdTypes := []struct {
 		name  string
@@ -483,6 +490,7 @@ func (cmd *Cmd) validate() error {
 				(cmd.Line.Delete || cmd.Line.Replace != "" || cmd.Line.Append != "")
 		}},
 		{"echo", func() bool { return cmd.Echo != "" }},
+		{"secrets_file", func() bool { return cmd.SecretsFile != nil }},
 	}
 
 	setCmds := make([]string, 0, 2)
@@ -505,6 +513,34 @@ func (cmd *Cmd) validate() error {
 	// make sure what register used with script and not with other commands
 	if cmd.Script == "" && len(cmd.Register) > 0 {
 		return fmt.Errorf("register is only allowed with script command")
+	}
+	return cmd.validateSecretsFile()
+}
+
+func (cmd *Cmd) validateSecretsFile() error {
+	sf := cmd.SecretsFile
+	if sf == nil {
+		return nil
+	}
+	// dst is never templated, as env carries remote output, so a template variable in it is a mistake
+	if !path.IsAbs(sf.Dest) || path.Clean(sf.Dest) != sf.Dest || strings.ContainsAny(sf.Dest, "${}") {
+		return fmt.Errorf("secrets_file dst %q is not a clean absolute path without variables", sf.Dest)
+	}
+	if len(sf.Vars) == 0 {
+		return fmt.Errorf("secrets_file has no vars")
+	}
+	seen := make(map[string]bool, len(sf.Vars))
+	for _, v := range sf.Vars {
+		if !cmd.isShellName(v.Name) {
+			return fmt.Errorf("secrets_file variable name %q is invalid", v.Name)
+		}
+		if seen[v.Name] {
+			return fmt.Errorf("secrets_file variable %q is duplicated", v.Name)
+		}
+		seen[v.Name] = true
+		if v.Key == "" {
+			return fmt.Errorf("secrets_file variable %q has no key", v.Name)
+		}
 	}
 	return nil
 }

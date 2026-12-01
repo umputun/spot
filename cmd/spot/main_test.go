@@ -19,15 +19,18 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jessevdk/go-flags"
+	"github.com/pkg/sftp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	"github.com/umputun/spot/pkg/config"
 	"github.com/umputun/spot/pkg/runner/mocks"
+	"github.com/umputun/spot/pkg/secrets"
 )
 
 func Test_main(t *testing.T) {
@@ -326,6 +329,126 @@ func Test_runCanceled(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("timeout waiting for cancellation")
 	}
+}
+
+func Test_runSecretsFile(t *testing.T) {
+	hostAndPort, teardown := startTestContainer(t)
+	defer teardown()
+
+	pemKey, err := os.ReadFile("testdata/test_ssh_key")
+	require.NoError(t, err)
+	signer, err := ssh.ParsePrivateKey(pemKey)
+	require.NoError(t, err)
+	var hostKey ssh.PublicKey
+	client, err := ssh.Dial("tcp", hostAndPort, &ssh.ClientConfig{User: "test", Auth: []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		HostKeyCallback: func(_ string, _ net.Addr, key ssh.PublicKey) error {
+			hostKey = key
+			return nil
+		}})
+	require.NoError(t, err)
+	defer client.Close()
+	remote, err := sftp.NewClient(client)
+	require.NoError(t, err)
+	defer remote.Close()
+
+	dir := t.TempDir()
+	knownHosts, playbook, db := filepath.Join(dir, "known_hosts"), filepath.Join(dir, "spot.yml"), filepath.Join(dir, "secrets.db")
+	require.NoError(t, os.WriteFile(knownHosts, []byte(knownhosts.Line([]string{hostAndPort}, hostKey)+"\n"), 0o600))
+	require.NoError(t, os.WriteFile(playbook, []byte(`
+tasks:
+  - name: install
+    commands:
+      - name: secrets
+        secrets_file:
+          dst: /tmp/app.env
+          vars:
+            - {name: PASSWD, key: app/secrets/passwd}
+            - {name: KEY_ID, key: app/secrets/aws, field: id}
+`), 0o600))
+	provider, err := secrets.NewInternalProvider(db, []byte("some-key"))
+	require.NoError(t, err)
+
+	makeOpts := func() options {
+		return options{SSHUser: "test", SSHKey: "testdata/test_ssh_key", PlaybookFile: playbook, Targets: []string{hostAndPort},
+			KnownHosts: &knownHosts, Verbose: []bool{true, true}, Dbg: true,
+			SecretsProvider: SecretsProvider{Provider: "spot", Conn: db, Key: "some-key"}}
+	}
+	runSpot := func(t *testing.T, opts options) (out string, err error) {
+		t.Helper()
+		fh, err := os.Create(filepath.Join(t.TempDir(), "out"))
+		require.NoError(t, err)
+		stdout, stderr := os.Stdout, os.Stderr
+		os.Stdout, os.Stderr = fh, fh
+		runErr := run(opts)
+		os.Stdout, os.Stderr = stdout, stderr
+		setupLog(true)
+		require.NoError(t, fh.Close())
+		data, err := os.ReadFile(fh.Name())
+		require.NoError(t, err)
+		return string(data), runErr
+	}
+	readRemote := func(t *testing.T) string {
+		t.Helper()
+		info, err := remote.Stat("/tmp/app.env")
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), info.Mode())
+		fh, err := remote.Open("/tmp/app.env")
+		require.NoError(t, err)
+		defer fh.Close()
+		data, err := io.ReadAll(fh)
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	t.Run("installed", func(t *testing.T) {
+		require.NoError(t, provider.Set("app/secrets/passwd", "first$marker"))
+		require.NoError(t, provider.Set("app/secrets/aws", `{"id":"aws-marker","other":"other-marker"}`))
+		out, err := runSpot(t, makeOpts())
+		require.NoError(t, err)
+		assert.Equal(t, "PASSWD=\"first\\$marker\"\nKEY_ID=\"aws-marker\"\n", readRemote(t))
+		assert.Contains(t, out, "{secrets_file: /tmp/app.env, vars: 2}")
+		assert.Contains(t, out, "install secrets file on")
+		assert.NotContains(t, out, "marker")
+	})
+
+	t.Run("rotated value replaces the file", func(t *testing.T) {
+		require.NoError(t, provider.Set("app/secrets/passwd", "second-marker"))
+		out, err := runSpot(t, makeOpts())
+		require.NoError(t, err)
+		assert.Equal(t, "PASSWD=\"second-marker\"\nKEY_ID=\"aws-marker\"\n", readRemote(t))
+		assert.NotContains(t, out, "marker")
+	})
+
+	t.Run("dry run keeps the file", func(t *testing.T) {
+		require.NoError(t, provider.Set("app/secrets/passwd", "dry-marker"))
+		opts := makeOpts()
+		opts.Dry = true
+		_, err := runSpot(t, opts)
+		require.NoError(t, err)
+		assert.Equal(t, "PASSWD=\"second-marker\"\nKEY_ID=\"aws-marker\"\n", readRemote(t))
+	})
+
+	t.Run("missing key keeps the file", func(t *testing.T) {
+		require.NoError(t, provider.Set("app/secrets/passwd", "third-marker"))
+		require.NoError(t, provider.Delete("app/secrets/aws"))
+		out, err := runSpot(t, makeOpts())
+		require.ErrorContains(t, err, `variable "KEY_ID", secret "app/secrets/aws": secret not found`)
+		assert.Equal(t, "PASSWD=\"second-marker\"\nKEY_ID=\"aws-marker\"\n", readRemote(t))
+		assert.NotContains(t, out, "marker")
+		assert.NotContains(t, err.Error(), "marker")
+	})
+
+	t.Run("host not verified", func(t *testing.T) {
+		opts := makeOpts()
+		opts.KnownHosts = nil
+		_, err := runSpot(t, opts)
+		require.ErrorContains(t, err, "it requires --known-hosts")
+		assert.Equal(t, "PASSWD=\"second-marker\"\nKEY_ID=\"aws-marker\"\n", readRemote(t))
+	})
+
+	staged, err := remote.Glob("/tmp/.spot-*")
+	require.NoError(t, err)
+	assert.Empty(t, staged)
 }
 
 func Test_runFailed(t *testing.T) {

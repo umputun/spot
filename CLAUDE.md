@@ -4,7 +4,7 @@
 
 **Spot** is a powerful deployment and configuration management tool written in Go. It allows users to define playbooks with tasks and execute them on remote hosts concurrently. Key features include:
 
-- Task execution with multiple command types (script, copy, sync, delete, echo, wait)
+- Task execution with multiple command types (script, copy, sync, delete, echo, wait, line, secrets_file)
 - Concurrent execution with configurable parallelism
 - Built-in secrets management with multiple providers
 - Inventory management with groups and tags
@@ -26,7 +26,7 @@
      - Local execution (`local.go`)
      - Dry-run mode (`dry.go`)
    - **runner/** - Orchestrates task execution across multiple hosts with concurrency control
-   - **secrets/** - Implements multiple secrets providers (Spot DB, AWS Secrets Manager, HashiCorp Vault, Ansible Vault)
+   - **secrets/** - Implements multiple secrets providers (Spot DB, AWS Secrets Manager, HashiCorp Vault, Ansible Vault, stash)
 
 ### Key Interfaces and Abstractions
 
@@ -61,7 +61,8 @@
    - Handles on-error and on-exit command execution
 
 3. **Command Execution** (`pkg/runner/commands.go`)
-   - Supports multiple command types: script, copy, sync, delete, wait, echo
+   - Supports multiple command types: script, copy, sync, delete, wait, echo, line, secrets_file
+   - Installing a `secrets_file` must not put its values into a shell, env, temp script or log: they are read through `PlayBook.Secret` (on demand, cached per key, outside `options.secrets` and its masking), rendered in memory and written with `Remote.WritePrivateFile` over SFTP. It requires `Remote.HostVerified`, and `dst` and keys are never templated, since env carries remote output
    - Template variable substitution (SPOT_REMOTE_HOST, etc.)
    - Sudo handling via temporary directories
    - Register variable extraction from script output

@@ -21,6 +21,9 @@ import (
 //			AllTasksFunc: func() []config.Task {
 //				panic("mock out the AllTasks method")
 //			},
+//			SecretFunc: func(key string) (string, error) {
+//				panic("mock out the Secret method")
+//			},
 //			TargetHostsFunc: func(name string) ([]config.Destination, error) {
 //				panic("mock out the TargetHosts method")
 //			},
@@ -49,6 +52,9 @@ type PlaybookMock struct {
 	// AllTasksFunc mocks the AllTasks method.
 	AllTasksFunc func() []config.Task
 
+	// SecretFunc mocks the Secret method.
+	SecretFunc func(key string) (string, error)
+
 	// TargetHostsFunc mocks the TargetHosts method.
 	TargetHostsFunc func(name string) ([]config.Destination, error)
 
@@ -71,6 +77,11 @@ type PlaybookMock struct {
 		}
 		// AllTasks holds details about calls to the AllTasks method.
 		AllTasks []struct {
+		}
+		// Secret holds details about calls to the Secret method.
+		Secret []struct {
+			// Key is the key argument value.
+			Key string
 		}
 		// TargetHosts holds details about calls to the TargetHosts method.
 		TargetHosts []struct {
@@ -100,6 +111,7 @@ type PlaybookMock struct {
 	}
 	lockAllSecretValues      sync.RWMutex
 	lockAllTasks             sync.RWMutex
+	lockSecret               sync.RWMutex
 	lockTargetHosts          sync.RWMutex
 	lockTask                 sync.RWMutex
 	lockTasksByTag           sync.RWMutex
@@ -158,6 +170,38 @@ func (mock *PlaybookMock) AllTasksCalls() []struct {
 	mock.lockAllTasks.RLock()
 	calls = mock.calls.AllTasks
 	mock.lockAllTasks.RUnlock()
+	return calls
+}
+
+// Secret calls SecretFunc.
+func (mock *PlaybookMock) Secret(key string) (string, error) {
+	if mock.SecretFunc == nil {
+		panic("PlaybookMock.SecretFunc: method is nil but Playbook.Secret was just called")
+	}
+	callInfo := struct {
+		Key string
+	}{
+		Key: key,
+	}
+	mock.lockSecret.Lock()
+	mock.calls.Secret = append(mock.calls.Secret, callInfo)
+	mock.lockSecret.Unlock()
+	return mock.SecretFunc(key)
+}
+
+// SecretCalls gets all the calls that were made to Secret.
+// Check the length with:
+//
+//	len(mockedPlaybook.SecretCalls())
+func (mock *PlaybookMock) SecretCalls() []struct {
+	Key string
+} {
+	var calls []struct {
+		Key string
+	}
+	mock.lockSecret.RLock()
+	calls = mock.calls.Secret
+	mock.lockSecret.RUnlock()
 	return calls
 }
 
