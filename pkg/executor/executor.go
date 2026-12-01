@@ -25,7 +25,7 @@ type Interface interface {
 // Note it is not comparable, since KeepLine is a func.
 type RunOpts struct {
 	// KeepLine decides which stdout lines Run returns; a nil predicate keeps every line.
-	// Every line still reaches the log in full, so this bounds only what the caller holds:
+	// every line still reaches the log in full, so this bounds only what the caller holds:
 	// a command printing a large log costs nothing extra when its output is not read.
 	KeepLine func(line string) bool
 }

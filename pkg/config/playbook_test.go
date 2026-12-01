@@ -1096,6 +1096,26 @@ func TestNew_SecretsFile(t *testing.T) {
 		})
 	}
 
+	formats := []struct{ name, file, body, want string }{
+		{"yaml format", "spot.yml", "format: shell, ", "shell"},
+		{"bare yaml format", "spot.yml", "format: , ", ""},
+		{"empty yaml format", "spot.yml", "format: '', ", ""},
+		{"toml format", "spot.toml", "format = 'compose'\n", "compose"},
+		{"empty toml format", "spot.toml", "format = ''\n", ""},
+	}
+	for _, tt := range formats {
+		t.Run(tt.name, func(t *testing.T) {
+			body := "tasks: [{name: t1, commands: [{name: c1, secrets_file: {dst: /f, " + tt.body + "vars: [{name: A, key: k}]}}]}]\n"
+			if tt.file == "spot.toml" {
+				body = "[[tasks]]\nname = 't1'\n[[tasks.commands]]\nname = 'c1'\n[tasks.commands.secrets_file]\ndst = '/f'\n" +
+					tt.body + "vars = [{name = 'A', key = 'k'}]\n"
+			}
+			pbook, _, err := load(t, tt.file, body)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, pbook.Tasks[0].Commands[0].SecretsFile.Format)
+		})
+	}
+
 	const cmd = "secrets_file: {dst: /f, vars: [{name: A, key: k}]}"
 	const badOpts = `invalid command "c1": secrets_file doesn't support local and sudo options`
 	invalid := []struct{ name, file, body, err string }{
@@ -1110,6 +1130,11 @@ func TestNew_SecretsFile(t *testing.T) {
 		{"empty toml table with script", "spot.toml",
 			"[[tasks]]\nname = 't1'\n[[tasks.commands]]\nname = 'c1'\nscript = 'ls'\n[tasks.commands.secrets_file]\n",
 			"only one of [script, secrets_file] is allowed"},
+		{"unknown yaml format", "spot.yml",
+			"tasks: [{name: t1, commands: [{name: c1, secrets_file: {dst: /f, format: env, vars: [{name: A, key: k}]}}]}]\n",
+			`secrets_file format "env" is invalid`},
+		{"unknown toml format", "spot.toml", "[[tasks]]\nname = 't1'\n[[tasks.commands]]\nname = 'c1'\n[tasks.commands.secrets_file]\n" +
+			"dst = '/f'\nformat = 'env'\nvars = [{name = 'A', key = 'k'}]\n", `secrets_file format "env" is invalid`},
 		{"local", "spot.yml", "tasks: [{name: t1, commands: [{name: c1, " + cmd + ", options: {local: true, secrets: [k]}}]}]\n", badOpts},
 		{"sudo", "spot.yml", "tasks: [{name: t1, commands: [{name: c1, " + cmd + ", options: {sudo: true, secrets: [k]}}]}]\n", badOpts},
 		{"local from task", "spot.yml",

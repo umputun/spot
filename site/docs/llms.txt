@@ -416,6 +416,7 @@ Install an env file (`.env`) on the remote host with values from the secrets pro
 
 **Secrets file parameters:**
 - `dst`: absolute path of the file, literal (no variables), in an existing directory only trusted users can write to
+- `format`: `plain` (default), `compose` or `shell`, depends on the program that reads the file (optional)
 - `vars`: list of variables, `name` and `key` are literal and required
 - `field`: field of a JSON object value, has to be a non-empty string (optional)
 
@@ -423,7 +424,9 @@ Install an env file (`.env`) on the remote host with values from the secrets pro
 - Requires `--known-hosts` with every provider. Remote only, over SFTP: `local`, `sudo` and `--local` are not supported.
 - Installing the file doesn't put values into argv, environment, temp scripts or logs. The file has mode 0600 and is renamed into place.
 - Values are read when the command runs, once per key per run, and not on a dry run. A missing or empty value fails the command and keeps the existing file.
-- Values are quoted for docker compose. Other `.env` readers use different quoting. Don't source the file: bash and dash can run backticks in a value as a command.
+- `plain` writes unquoted values, read the same by docker compose, `docker run --env-file`, bash, dash and node, and allows only ASCII letters, digits and `_./:@%+,=-`. Other characters, in a rotated password too, fail the command and keep the existing file. `docker run --env-file` has its own limit on the length of a line.
+- `compose` takes any characters except NUL and is for docker compose, not for `docker run --env-file`. Don't source it: bash and dash can run backticks in a value as a command.
+- `shell` takes any characters except NUL and is for files sourced by bash or dash, not for docker.
 - Values are not masked if a later command prints the file.
 - Place it before commands that stop or recreate containers, without `ignore_errors`, and don't stop or recreate in `on_exit`. A skipped install counts as a success: make it unconditional, or share `cond`, `only_on` and filters with those commands. If it fails on one host, hosts already done keep their new file.
 

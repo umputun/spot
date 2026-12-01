@@ -544,6 +544,12 @@
           "pattern": "^/[^${}]*$",
           "description": "Absolute path of the file on the remote host, variables are not supported"
         },
+        "format": {
+          "type": "string",
+          "enum": ["plain", "compose", "shell"],
+          "default": "plain",
+          "description": "Format of the file: plain (unquoted, some characters are refused), compose (docker compose), shell (bash, dash)"
+        },
         "vars": {
           "type": "array",
           "minItems": 1,

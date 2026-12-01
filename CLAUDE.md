@@ -173,7 +173,7 @@ gofmt -s -w $(find . -type f -name "*.go" -not -path "./vendor/*") && go generat
 
 ## Important Workflow Notes
 
-- Always run tests, linter and normalize comments BEFORE committing anything
+- Always run tests, linter and normalize comments BEFORE committing anything, and commit what the normalizer changes, never revert it
 - Run formatting, code generation, linting and testing on completion
 - Never commit without running completion sequence
 - Run tests and linter after making significant changes to verify functionality

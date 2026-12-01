@@ -1822,7 +1822,7 @@ func Test_execSecretsFile(t *testing.T) {
 			WritePrivateFileFunc: func(context.Context, string, []byte) error { return nil },
 		}
 		cmd.Name = "install"
-		cmd.SecretsFile = &config.SecretsFileInternal{Dest: "/srv/app/.env",
+		cmd.SecretsFile = &config.SecretsFileInternal{Dest: "/srv/app/.env", Format: "compose",
 			Vars: []config.SecretsFileVar{{Name: "A", Key: "k1"}, {Name: "B", Key: "k2", Field: "id"}}}
 		return d, execCmd{exec: d.run, tsk: &config.Task{Name: "test"}, hostAddr: "h1:22", hostName: "h1", cmd: cmd, writer: d.writer,
 			secret: func(key string) (string, error) {
@@ -1842,6 +1842,15 @@ func Test_execSecretsFile(t *testing.T) {
 		assert.Equal(t, "/srv/app/.env", d.writer.WritePrivateFileCalls()[0].Remote)
 		assert.Equal(t, "A=\"val\\$1\"\nB=\"val2\"\n", string(d.writer.WritePrivateFileCalls()[0].Content))
 		assert.Empty(t, d.run.RunCalls(), "no shell involved")
+	})
+
+	t.Run("value refused by plain format", func(t *testing.T) {
+		d, ec := prep(config.Cmd{})
+		ec.cmd.SecretsFile.Format = ""
+		_, err := ec.SecretsFile(ctx)
+		require.ErrorContains(t, err, `variable "A", secret "k1": value has characters not allowed in plain format`)
+		assert.NotContains(t, err.Error(), "val$1")
+		assert.Empty(t, d.writer.WritePrivateFileCalls())
 	})
 
 	t.Run("dst and keys not templated", func(t *testing.T) {
