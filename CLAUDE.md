@@ -63,6 +63,7 @@
 3. **Command Execution** (`pkg/runner/commands.go`)
    - Supports multiple command types: script, copy, sync, delete, wait, echo, line, secrets_file
    - Installing a `secrets_file` must not put its values into a shell, env, temp script or log: they are read through `PlayBook.Secret` (on demand, cached per key, outside `options.secrets` and its masking), rendered in memory and written with `Remote.WritePrivateFile` over SFTP. It requires `Remote.HostVerified`, and `dst` and keys are never templated, since env carries remote output
+   - `secrets_file` has three formats because no quoting is read right by every `.env` reader: sourcing `compose` output in bash or dash can run a backtick in a value, docker compose rejects some `shell` output such as an escaped apostrophe, `plain` refuses values outside its unquoted ASCII set. Before changing an encoder or adding a format, run the output through docker compose, `docker run --env-file`, bash, dash and node (PR #389)
    - Template variable substitution (SPOT_REMOTE_HOST, etc.)
    - Sudo handling via temporary directories
    - Register variable extraction from script output
@@ -199,7 +200,7 @@ gofmt -s -w $(find . -type f -name "*.go" -not -path "./vendor/*") && go generat
   - If unable to fix an issue with the current approach, report the problem and ask for guidance
   - Focus on minimal changes to address the specific issue at hand
   - Preserve the existing patterns and conventions of the codebase
-- If README.md updated, doc site generation should be run with `make prep-site` command
+- If README.md updated, run `make prep-site` and `make man`. If a rebase conflicts in `spot.1`, resolve README first and rerun `make man`
 
 ## Spot-Specific Libraries
 
