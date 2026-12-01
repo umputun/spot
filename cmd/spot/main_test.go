@@ -28,6 +28,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 	"golang.org/x/crypto/ssh/knownhosts"
 
+	"github.com/umputun/spot/internal/testport"
 	"github.com/umputun/spot/pkg/config"
 	"github.com/umputun/spot/pkg/runner/mocks"
 	"github.com/umputun/spot/pkg/secrets"
@@ -1342,9 +1343,10 @@ func startTestContainer(t *testing.T) (hostAndPort string, teardown func()) {
 	require.NoError(t, err)
 
 	req := testcontainers.ContainerRequest{
-		Image:        "lscr.io/linuxserver/openssh-server:latest",
-		ExposedPorts: []string{"2222/tcp"},
-		WaitingFor:   wait.ForAll(wait.NewLogStrategy("done."), wait.ForMappedPort("2222/tcp")).WithDeadline(time.Second * 60),
+		Image:              "lscr.io/linuxserver/openssh-server:latest",
+		ExposedPorts:       []string{"2222/tcp"},
+		HostConfigModifier: testport.Bind(t, "2222/tcp"),
+		WaitingFor:         wait.ForAll(wait.NewLogStrategy("done."), wait.ForMappedPort("2222/tcp")).WithDeadline(time.Second * 60),
 		Env: map[string]string{
 			"PUBLIC_KEY": string(pubKey),
 			"USER_NAME":  "test",

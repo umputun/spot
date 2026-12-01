@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/umputun/spot/internal/testport"
 )
 
 func TestInternalProvider_EncryptionDecryption(t *testing.T) {
@@ -170,10 +172,11 @@ func setupTestContainers(t *testing.T) (pc testcontainers.Container, ps string, 
 
 	// pgSQL container
 	pgReq := testcontainers.ContainerRequest{
-		Image:        "postgres:15",
-		ExposedPorts: []string{"5432/tcp"},
-		Env:          map[string]string{"POSTGRES_PASSWORD": "password"},
-		WaitingFor:   wait.ForLog("database system is ready to accept connections").WithStartupTimeout(time.Minute),
+		Image:              "postgres:15",
+		ExposedPorts:       []string{"5432/tcp"},
+		HostConfigModifier: testport.Bind(t, "5432/tcp"),
+		Env:                map[string]string{"POSTGRES_PASSWORD": "password"},
+		WaitingFor:         wait.ForLog("database system is ready to accept connections").WithStartupTimeout(time.Minute),
 	}
 	pgContainer, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: pgReq,
@@ -189,10 +192,11 @@ func setupTestContainers(t *testing.T) (pc testcontainers.Container, ps string, 
 
 	// mySQL container
 	mysqlReq := testcontainers.ContainerRequest{
-		Image:        "mysql:8",
-		ExposedPorts: []string{"3306/tcp"},
-		Env:          map[string]string{"MYSQL_ROOT_PASSWORD": "password"},
-		WaitingFor:   wait.ForLog("port: 3306  MySQL Community Server - GPL").WithStartupTimeout(time.Minute),
+		Image:              "mysql:8",
+		ExposedPorts:       []string{"3306/tcp"},
+		HostConfigModifier: testport.Bind(t, "3306/tcp"),
+		Env:                map[string]string{"MYSQL_ROOT_PASSWORD": "password"},
+		WaitingFor:         wait.ForLog("port: 3306  MySQL Community Server - GPL").WithStartupTimeout(time.Minute),
 	}
 	mysqlContainer, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: mysqlReq,
