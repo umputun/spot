@@ -208,7 +208,7 @@ Exports: `StashProvider`, `NewStashProvider` (both used by `cmd/spot`), `Get` (`
 
 **Files:**
 - Modify: `pkg/executor/remote.go`
-- Modify: `pkg/executor/remote_test.go`
+- Modify: `pkg/executor/remote_test.go`, `pkg/executor/connector_test.go` (shared ssh test server)
 
 **Design Contract:**
 
@@ -222,14 +222,14 @@ Standalone helpers planned: none
 
 Exports: `WritePrivateFile` (called by `pkg/runner`)
 
-- [ ] staging is `.spot-<random>` next to the target: mkdir, chmod 0700, create with `O_EXCL`, chmod 0600, write, close, `PosixRename`, remove the directory
-- [ ] a failure before the rename leaves the installed file as it was; there is no delete-then-rename fallback
-- [ ] the whole operation runs in one goroutine that checks `ctx` between steps and right before the rename, and removes its staging over the same session
-- [ ] on cancel the caller waits for it up to `sftpCancelGrace`, then closes the session and returns; cleanup is best effort, and a lost connection may leave the private staging directory, or leave the result of the rename unknown; the bound covers an established SFTP session on a responsive SSH transport, the same as `sftpUpload`, while session setup and `session.Close` on a stuck transport stay unbounded
-- [ ] paths use `path`, not `filepath`
-- [ ] tests in the container: new file, replaced file with other mode and content, 0600 result, no staging left, missing directory, directory not writable, target is a directory, canceled before the write
-- [ ] tests against an in-process ssh server with `sftp.NewRequestServer` and a blocking handler that implements `PosixRename` itself, since the request server falls back to `Rename` otherwise: staging is 0700 and the file 0600 before the first write, a failed rename keeps the old file and is not followed by a remove of it, canceled during the write and before the rename leaves the old file intact and no staging, a stuck server returns after the grace
-- [ ] run tests - must pass before task 4
+- [x] staging is `.spot-<random>` next to the target: mkdir, chmod 0700, create with `O_EXCL`, chmod 0600, write, close, `PosixRename`, remove the directory
+- [x] a failure before the rename leaves the installed file as it was; there is no delete-then-rename fallback
+- [x] the whole operation runs in one goroutine that checks `ctx` between steps and right before the rename, and removes its staging over the same session
+- [x] on cancel the caller waits for it up to `sftpCancelGrace`, then closes the session and returns; cleanup is best effort, and a lost connection may leave the private staging directory, or leave the result of the rename unknown; the bound covers an established SFTP session on a responsive SSH transport, the same as `sftpUpload`, while session setup and `session.Close` on a stuck transport stay unbounded
+- [x] paths use `path`, not `filepath`
+- [x] tests in the container: new file, replaced file with other mode and content, 0600 result, no staging left, missing directory, directory not writable, target is a directory, canceled before the write
+- [x] tests against an in-process ssh server with `sftp.NewRequestServer` and a blocking handler that implements `PosixRename` itself, since the request server falls back to `Rename` otherwise: staging is 0700 and the file 0600 before the first write, a failed rename keeps the old file and is not followed by a remove of it, canceled during the write and before the rename leaves the old file intact and no staging, a stuck server returns after the grace
+- [x] run tests - must pass before task 4
 
 ### Task 4: Add the secrets_file command
 

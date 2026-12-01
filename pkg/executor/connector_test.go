@@ -312,6 +312,11 @@ func TestConnector_hostKeyAlgorithms(t *testing.T) {
 
 func startTestSSHServer(t *testing.T, hostKeys ...ssh.Signer) (addr string) {
 	t.Helper()
+	return serveTestSSH(t, hostKeys, func(ch ssh.NewChannel) { _ = ch.Reject(ssh.Prohibited, "no channels") })
+}
+
+func serveTestSSH(t *testing.T, hostKeys []ssh.Signer, onChannel func(ssh.NewChannel)) (addr string) {
+	t.Helper()
 	conf := &ssh.ServerConfig{
 		PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return &ssh.Permissions{}, nil },
 	}
@@ -337,7 +342,7 @@ func startTestSSHServer(t *testing.T, hostKeys ...ssh.Signer) (addr string) {
 				go ssh.DiscardRequests(reqs)
 				go func() {
 					for ch := range chans {
-						_ = ch.Reject(ssh.Prohibited, "no channels")
+						go onChannel(ch)
 					}
 				}()
 				_ = sc.Wait()
