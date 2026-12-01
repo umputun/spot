@@ -109,6 +109,7 @@
    - Uses `testcontainers-go` for real SSH testing
    - SSH container setup using `lscr.io/linuxserver/openssh-server`
    - Helper function `startTestContainer` returns host:port and teardown func
+   - Every container request sets `HostConfigModifier: testport.Bind(t, "<port>/tcp")`. testcontainers asks for host port `"0"`, and Docker Desktop's VM can pick one the Mac already uses; the container then runs with no published port. Never request a host port range instead: Docker Desktop opens a forward per port, and a probe with 10,000 took it down
 
 2. **Mock Generation**
    - Uses moq with `//go:generate` directives
