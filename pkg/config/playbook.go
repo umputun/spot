@@ -44,9 +44,11 @@ type PlayBook struct {
 	overrides       *Overrides        // overrides passed from cli
 	secrets         map[string]string // list of all discovered secrets
 	secretsProvider SecretsProvider   // secret's provider to use
+	lazySecrets     *lazySecrets
 }
 
-// SecretsProvider defines interface for secrets providers
+// SecretsProvider defines interface for secrets providers.
+// Get can be called concurrently for different keys.
 type SecretsProvider interface {
 	Get(key string) (string, error)
 }
@@ -129,6 +131,7 @@ func New(fname string, overrides *Overrides, secProvider SecretsProvider) (res *
 	res = &PlayBook{
 		overrides:       overrides,
 		secretsProvider: secProvider,
+		lazySecrets:     &lazySecrets{provider: secProvider, reads: make(map[string]func() (string, error))},
 		inventory:       &InventoryData{Groups: make(map[string][]Destination)},
 	}
 
@@ -199,6 +202,10 @@ func New(fname string, overrides *Overrides, secProvider SecretsProvider) (res *
 
 			log.Printf("[DEBUG] load command %q (task: %s)", c.Name, tsk.Name)
 		}
+	}
+
+	if err = res.checkSecretsFiles(); err != nil {
+		return nil, fmt.Errorf("config %s is invalid: %w", fname, err)
 	}
 
 	// load secrets from secrets provider
@@ -588,6 +595,15 @@ func (p *PlayBook) AllSecretValues() []string {
 	return res
 }
 
+// Secret returns the value of the key from the secrets provider. It is read on demand, once per playbook,
+// errors included, and is not a part of AllSecretValues.
+func (p *PlayBook) Secret(key string) (string, error) {
+	if p.lazySecrets == nil || p.lazySecrets.provider == nil {
+		return "", errors.New("secrets provider is not set")
+	}
+	return p.lazySecrets.get(key)
+}
+
 // UpdateTasksTargets updates the targets of all tasks in the playbook with the values from the specified map of variables.
 // The method is used to replace variables in the targets of tasks with their actual values and this way provide dynamic targets.
 func (p *PlayBook) UpdateTasksTargets(vars map[string]string) {
@@ -767,6 +783,19 @@ func (p *PlayBook) checkConfig() error {
 		}
 	}
 
+	return nil
+}
+
+// checkSecretsFiles rejects options secrets_file can't run with, task options included.
+func (p *PlayBook) checkSecretsFiles() error {
+	for _, t := range p.Tasks {
+		for _, c := range t.Commands {
+			if c.SecretsFile != nil && (c.Options.Local || c.Options.Sudo) {
+				return fmt.Errorf("task %q rejected, invalid command %q: secrets_file doesn't support local and sudo options",
+					t.Name, c.Name)
+			}
+		}
+	}
 	return nil
 }
 

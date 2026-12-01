@@ -20,6 +20,7 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 
 	"github.com/umputun/spot/pkg/config"
+	cmocks "github.com/umputun/spot/pkg/config/mocks"
 	"github.com/umputun/spot/pkg/executor"
 	"github.com/umputun/spot/pkg/runner/mocks"
 	"github.com/umputun/spot/pkg/secrets"
@@ -972,6 +973,40 @@ tasks:
 	assert.Regexp(t, "^/tmp/playbook-temp/", res.Registered["REMOTE_DIR"])
 	assert.NotEmpty(t, res.Registered["LOCAL_DIR"])
 	assert.NotContains(t, res.Registered["LOCAL_DIR"], "playbook-temp")
+}
+
+func TestProcess_RunSecretsFile(t *testing.T) {
+	prep := func(t *testing.T, opts string) (p *Process, provider *cmocks.SecretsProviderMock, out string) {
+		t.Helper()
+		out = filepath.Join(t.TempDir(), "out")
+		fname := filepath.Join(t.TempDir(), "spot.yml")
+		body := fmt.Sprintf("tasks: [{name: t1, on_error: 'echo failed > %s', commands: [{name: c1, "+
+			"secrets_file: {dst: /srv/app/.env, vars: [{name: A, key: k1}]}%s}]}]\n", out, opts)
+		require.NoError(t, os.WriteFile(fname, []byte(body), 0o600))
+		provider = &cmocks.SecretsProviderMock{GetFunc: func(string) (string, error) { return "val", nil }}
+		pbook, err := config.New(fname, nil, provider)
+		require.NoError(t, err)
+		return &Process{Concurrency: 1, Playbook: pbook, Logs: executor.MakeLogs(false, false, nil)}, provider, out
+	}
+
+	t.Run("local mode refused, on_error called", func(t *testing.T) {
+		p, provider, out := prep(t, "")
+		p.Local = true
+		_, err := p.Run(context.Background(), "t1", "localhost")
+		require.ErrorContains(t, err, "can't install secrets file /srv/app/.env, it needs a remote host")
+		assert.Empty(t, provider.GetCalls())
+		assert.FileExists(t, out)
+	})
+
+	t.Run("dry local run", func(t *testing.T) {
+		p, provider, out := prep(t, ", cond: 'true'")
+		p.Local, p.Dry = true, true
+		res, err := p.Run(context.Background(), "t1", "localhost")
+		require.NoError(t, err)
+		assert.Equal(t, 1, res.Commands)
+		assert.Empty(t, provider.GetCalls())
+		assert.NoFileExists(t, out)
+	})
 }
 
 func TestProcess_tempDir(t *testing.T) {

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -806,7 +807,29 @@ copy:
 	}
 }
 
+func TestCmd_yamlRoundTrip(t *testing.T) {
+	tbl := []struct {
+		name string
+		cmd  Cmd
+	}{
+		{"script", Cmd{Name: "c1", Script: "ls"}},
+		{"secrets_file", Cmd{Name: "c1", SecretsFile: &SecretsFileInternal{Dest: "/srv/.env", Vars: []SecretsFileVar{{Name: "A", Key: "k"}}}}},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := yaml.Marshal(tt.cmd)
+			require.NoError(t, err)
+			var res Cmd
+			require.NoError(t, yaml.Unmarshal(data, &res))
+			require.NoError(t, res.validate())
+			assert.Equal(t, tt.cmd.Script, res.Script)
+			assert.Equal(t, tt.cmd.SecretsFile, res.SecretsFile)
+		})
+	}
+}
+
 func TestCmd_validate(t *testing.T) {
+	validFile := &SecretsFileInternal{Dest: "/srv/app/.env", Vars: []SecretsFileVar{{Name: "A", Key: "k"}}}
 	tbl := []struct {
 		name        string
 		cmd         Cmd
@@ -821,10 +844,16 @@ func TestCmd_validate(t *testing.T) {
 		{"only wait", Cmd{Wait: WaitInternal{Command: "command"}}, ""},
 		{"only line", Cmd{Line: LineInternal{File: "/etc/bashrc", Match: "^PS1=", Delete: true}}, ""},
 		{"line without operation", Cmd{Line: LineInternal{File: "/etc/bashrc", Match: "^PS1="}},
-			"one of [script, copy, mcopy, delete, mdelete, sync, msync, wait, line, echo] must be set"},
+			"one of [script, copy, mcopy, delete, mdelete, sync, msync, wait, line, echo, secrets_file] must be set"},
 		{"multiple fields set", Cmd{Script: "example_script", Copy: CopyInternal{Source: "source", Dest: "dest"}},
 			"only one of [script, copy] is allowed"},
-		{"nothing set", Cmd{}, "one of [script, copy, mcopy, delete, mdelete, sync, msync, wait, line, echo] must be set"},
+		{"nothing set", Cmd{}, "one of [script, copy, mcopy, delete, mdelete, sync, msync, wait, line, echo, secrets_file] must be set"},
+		{"only secrets_file", Cmd{SecretsFile: validFile}, ""},
+		{"secrets_file with script", Cmd{Script: "example_script", SecretsFile: validFile}, "only one of [script, secrets_file] is allowed"},
+		{"incomplete secrets_file with script", Cmd{Script: "example_script", SecretsFile: &SecretsFileInternal{}},
+			"only one of [script, secrets_file] is allowed"},
+		{"secrets_file with register", Cmd{SecretsFile: validFile, Register: []string{"a"}},
+			"register is only allowed with script command"},
 		{"script with register", Cmd{Script: "example_script", Register: []string{"a", "b"}}, ""},
 		{"unexpected register", Cmd{Copy: CopyInternal{Source: "source", Dest: "dest"}, Register: []string{"a", "b"}},
 			"register is only allowed with script command"},
@@ -838,6 +867,49 @@ func TestCmd_validate(t *testing.T) {
 			} else {
 				assert.NoError(t, err)
 			}
+		})
+	}
+}
+
+func TestCmd_validateSecretsFile(t *testing.T) {
+	badDst := func(dst string) string {
+		return fmt.Sprintf("secrets_file dst %q is not a clean absolute path without variables", dst)
+	}
+	ok := []SecretsFileVar{{Name: "A", Key: "k"}}
+	tbl := []struct {
+		name string
+		dst  string
+		vars []SecretsFileVar
+		err  string
+	}{
+		{"valid", "/srv/app/.env", ok, ""},
+		{"spaces in dst", "/srv/my app/.env", ok, ""},
+		{"several vars", "/f", []SecretsFileVar{{Name: "A", Key: "k"}, {Name: "_b2", Key: "k", Field: "f"}}, ""},
+		{"no dst", "", ok, badDst("")},
+		{"relative dst", "srv/.env", ok, badDst("srv/.env")},
+		{"home dst", "~/.env", ok, badDst("~/.env")},
+		{"dots in dst", "/srv/../.env", ok, badDst("/srv/../.env")},
+		{"trailing slash", "/srv/app/", ok, badDst("/srv/app/")},
+		{"double slash", "/srv//app", ok, badDst("/srv//app")},
+		{"dollar in dst", "/srv/$APP/.env", ok, badDst("/srv/$APP/.env")},
+		{"braces in dst", "/srv/{SPOT_REMOTE_NAME}/.env", ok, badDst("/srv/{SPOT_REMOTE_NAME}/.env")},
+		{"no vars", "/f", nil, "secrets_file has no vars"},
+		{"no name", "/f", []SecretsFileVar{{Key: "k"}}, `secrets_file variable name "" is invalid`},
+		{"bad name", "/f", []SecretsFileVar{{Name: "A-B", Key: "k"}}, `secrets_file variable name "A-B" is invalid`},
+		{"name with newline", "/f", []SecretsFileVar{{Name: "A\n", Key: "k"}}, `secrets_file variable name "A\n" is invalid`},
+		{"name starts with digit", "/f", []SecretsFileVar{{Name: "1A", Key: "k"}}, `secrets_file variable name "1A" is invalid`},
+		{"duplicated name", "/f", []SecretsFileVar{{Name: "A", Key: "k"}, {Name: "A", Key: "k2"}},
+			`secrets_file variable "A" is duplicated`},
+		{"no key", "/f", []SecretsFileVar{{Name: "A"}}, `secrets_file variable "A" has no key`},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			err := (&Cmd{SecretsFile: &SecretsFileInternal{Dest: tt.dst, Vars: tt.vars}}).validate()
+			if tt.err != "" {
+				require.EqualError(t, err, tt.err)
+				return
+			}
+			require.NoError(t, err)
 		})
 	}
 }

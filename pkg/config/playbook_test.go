@@ -1062,6 +1062,110 @@ func TestNew_RejectsUnusableSSHTempDir(t *testing.T) {
 	}
 }
 
+func TestNew_SecretsFile(t *testing.T) {
+	load := func(t *testing.T, file, body string) (*PlayBook, *mocks.SecretsProviderMock, error) {
+		t.Helper()
+		provider := &mocks.SecretsProviderMock{GetFunc: func(string) (string, error) { return "val", nil }}
+		fname := filepath.Join(t.TempDir(), file)
+		require.NoError(t, os.WriteFile(fname, []byte(body), 0o600))
+		pbook, err := New(fname, nil, provider)
+		return pbook, provider, err
+	}
+	want := &SecretsFileInternal{Dest: "/srv/app/.env", Vars: []SecretsFileVar{{Name: "A", Key: "app/a"}, {Name: "B", Key: "app/b", Field: "id"}}}
+
+	valid := []struct{ name, file, body string }{
+		{"full yaml", "spot.yml", "tasks: [{name: t1, commands: [{name: c1, secrets_file: {dst: /srv/app/.env, " +
+			"vars: [{name: A, key: app/a}, {name: B, key: app/b, field: id}]}}]}]\n"},
+		{"simple yaml", "spot.yml", "targets: [h1]\ntask: [{name: c1, secrets_file: {dst: /srv/app/.env, " +
+			"vars: [{name: A, key: app/a}, {name: B, key: app/b, field: id}]}}]\n"},
+		{"full toml", "spot.toml", "[[tasks]]\nname = 't1'\n[[tasks.commands]]\nname = 'c1'\n[tasks.commands.secrets_file]\n" +
+			"dst = '/srv/app/.env'\nvars = [{name = 'A', key = 'app/a'}, {name = 'B', key = 'app/b', field = 'id'}]\n"},
+		{"simple toml", "spot.toml", "targets = ['h1']\n[[task]]\nname = 'c1'\n[task.secrets_file]\n" +
+			"dst = '/srv/app/.env'\nvars = [{name = 'A', key = 'app/a'}, {name = 'B', key = 'app/b', field = 'id'}]\n"},
+	}
+	for _, tt := range valid {
+		t.Run(tt.name, func(t *testing.T) {
+			pbook, provider, err := load(t, tt.file, tt.body)
+			require.NoError(t, err)
+			assert.Equal(t, want, pbook.Tasks[0].Commands[0].SecretsFile)
+			assert.Empty(t, provider.GetCalls(), "nothing read on load")
+
+			tsk, err := pbook.Task(pbook.Tasks[0].Name)
+			require.NoError(t, err)
+			assert.Equal(t, want, tsk.Commands[0].SecretsFile)
+		})
+	}
+
+	const cmd = "secrets_file: {dst: /f, vars: [{name: A, key: k}]}"
+	const badOpts = `invalid command "c1": secrets_file doesn't support local and sudo options`
+	invalid := []struct{ name, file, body, err string }{
+		{"bare block", "spot.yml", "tasks: [{name: t1, commands: [{name: c1, secrets_file: }]}]\n", "is not a clean absolute path"},
+		{"empty block", "spot.yml", "tasks: [{name: t1, commands: [{name: c1, secrets_file: {}}]}]\n", "is not a clean absolute path"},
+		{"empty toml table", "spot.toml", "[[tasks]]\nname = 't1'\n[[tasks.commands]]\nname = 'c1'\n[tasks.commands.secrets_file]\n",
+			"is not a clean absolute path"},
+		{"bare block with script", "spot.yml", "tasks: [{name: t1, commands: [{name: c1, script: ls, secrets_file: }]}]\n",
+			"only one of [script, secrets_file] is allowed"},
+		{"empty block with script", "spot.yml", "tasks: [{name: t1, commands: [{name: c1, script: ls, secrets_file: {}}]}]\n",
+			"only one of [script, secrets_file] is allowed"},
+		{"empty toml table with script", "spot.toml",
+			"[[tasks]]\nname = 't1'\n[[tasks.commands]]\nname = 'c1'\nscript = 'ls'\n[tasks.commands.secrets_file]\n",
+			"only one of [script, secrets_file] is allowed"},
+		{"local", "spot.yml", "tasks: [{name: t1, commands: [{name: c1, " + cmd + ", options: {local: true, secrets: [k]}}]}]\n", badOpts},
+		{"sudo", "spot.yml", "tasks: [{name: t1, commands: [{name: c1, " + cmd + ", options: {sudo: true, secrets: [k]}}]}]\n", badOpts},
+		{"local from task", "spot.yml",
+			"tasks: [{name: t1, options: {local: true, secrets: [k]}, commands: [{name: c1, " + cmd + "}]}]\n", badOpts},
+		{"sudo from task", "spot.yml",
+			"tasks: [{name: t1, options: {sudo: true, secrets: [k]}, commands: [{name: c1, " + cmd + "}]}]\n", badOpts},
+		{"sudo in simple playbook", "spot.yml", "targets: [h1]\noptions: {sudo: true}\ntask: [{name: c1, " + cmd + "}]\n", badOpts},
+	}
+	for _, tt := range invalid {
+		t.Run(tt.name, func(t *testing.T) {
+			_, provider, err := load(t, tt.file, tt.body)
+			require.ErrorContains(t, err, tt.err)
+			assert.Empty(t, provider.GetCalls(), "rejected before secrets load")
+		})
+	}
+}
+
+func TestPlayBook_Secret(t *testing.T) {
+	fname := filepath.Join(t.TempDir(), "spot.yml")
+	require.NoError(t, os.WriteFile(fname, []byte("tasks: [{name: t1, commands: [{script: echo 1}]}]\n"), 0o600))
+
+	t.Run("read once and not a part of all values", func(t *testing.T) {
+		provider := &mocks.SecretsProviderMock{GetFunc: func(key string) (string, error) { return "val-" + key, nil }}
+		pbook, err := New(fname, nil, provider)
+		require.NoError(t, err)
+		for range 3 {
+			val, e := pbook.Secret("k1")
+			require.NoError(t, e)
+			assert.Equal(t, "val-k1", val)
+		}
+		assert.Len(t, provider.GetCalls(), 1)
+		assert.Empty(t, pbook.AllSecretValues())
+	})
+
+	t.Run("ad-hoc playbook", func(t *testing.T) {
+		provider := &mocks.SecretsProviderMock{GetFunc: func(string) (string, error) { return "val", nil }}
+		pbook, err := New("", &Overrides{AdHocCommand: "ls"}, provider)
+		require.NoError(t, err)
+		val, err := pbook.Secret("k1")
+		require.NoError(t, err)
+		assert.Equal(t, "val", val)
+	})
+
+	t.Run("no provider", func(t *testing.T) {
+		pbook, err := New(fname, nil, nil)
+		require.NoError(t, err)
+		_, err = pbook.Secret("k1")
+		require.EqualError(t, err, "secrets provider is not set")
+	})
+
+	t.Run("made without New", func(t *testing.T) {
+		_, err := (&PlayBook{}).Secret("k1")
+		require.EqualError(t, err, "secrets provider is not set")
+	})
+}
+
 func TestPlayBook_SSHTempDir(t *testing.T) {
 	tests := []struct {
 		name        string

@@ -42,6 +42,7 @@ type options struct {
 	ForwardSSHAgent bool          `long:"forward-ssh-agent" env:"SPOT_FORWARD_SSH_AGENT" description:"use forward-ssh-agent"`
 	SSHShell        string        `long:"shell" env:"SPOT_SHELL" description:"enforce non-default shell to use for ssh" default:""`
 	SSHTempDir      string        `long:"temp" env:"SPOT_TEMP" description:"temporary directory for ssh" default:""`
+	KnownHosts      *string       `long:"known-hosts" env:"SPOT_KNOWN_HOSTS" description:"known_hosts file to verify ssh host keys"`
 
 	// overrides
 	Inventory string            `short:"i" long:"inventory" description:"inventory file or url [$SPOT_INVENTORY]"`
@@ -74,7 +75,7 @@ type options struct {
 
 // SecretsProvider defines secrets provider options, for all supported providers
 type SecretsProvider struct {
-	Provider string `long:"provider" env:"PROVIDER" description:"secret provider type" choice:"none" choice:"spot" choice:"vault" choice:"aws" choice:"ansible-vault" default:"none"`
+	Provider string `long:"provider" env:"PROVIDER" description:"secret provider type" choice:"none" choice:"spot" choice:"vault" choice:"aws" choice:"ansible-vault" choice:"stash" default:"none"`
 
 	Key  string `long:"key" env:"KEY" description:"secure key for spot secrets provider"`
 	Conn string `long:"conn" env:"CONN" description:"connection string for spot secrets provider" default:"spot.db"`
@@ -95,6 +96,11 @@ type SecretsProvider struct {
 		VaultPath   string `long:"path" env:"PATH" description:"path to the ansible-vault file"`
 		VaultSecret string `long:"secret" env:"SECRET" description:"secret string for decrypting ansible-vault file"`
 	} `group:"ansible-vault" namespace:"ansible" env-namespace:"ANSIBLE"`
+
+	Stash struct {
+		URL   string `long:"url" env:"URL" description:"stash url"`
+		Token string `long:"token" env:"TOKEN" description:"stash token"`
+	} `group:"stash" namespace:"stash" env-namespace:"STASH"`
 }
 
 var revision = "latest"
@@ -366,6 +372,11 @@ func makePlaybook(opts options, inventory string) (*config.PlayBook, []string, e
 			return secrets.NewAWSSecretsProvider(sopts.Aws.AccessKey, sopts.Aws.SecretKey, sopts.Aws.Region)
 		case "ansible-vault":
 			return secrets.NewAnsibleVaultProvider(sopts.AnsibleVault.VaultPath, sopts.AnsibleVault.VaultSecret)
+		case "stash":
+			if opts.KnownHosts == nil && !opts.Local {
+				return nil, errors.New("stash secrets provider requires --known-hosts")
+			}
+			return secrets.NewStashProvider(sopts.Stash.URL, sopts.Stash.Token)
 		}
 		log.Printf("[WARN] unknown secrets provider %q", sopts.Provider)
 		return &secrets.NoOpProvider{}, nil
@@ -425,6 +436,18 @@ func makeRunner(opts options, pbook *config.PlayBook) (*runner.Process, error) {
 
 	if opts.ForwardSSHAgent {
 		connector = connector.WithAgentForwarding()
+	}
+
+	// a pointer tells an empty value from an absent one: it fails to load, so an unset shell variable
+	// can't turn the check off
+	if opts.KnownHosts != nil && !opts.Local {
+		knownHosts, err := expandPath(*opts.KnownHosts)
+		if err != nil {
+			return nil, fmt.Errorf("can't expand known hosts path %q: %w", *opts.KnownHosts, err)
+		}
+		if connector, err = connector.WithKnownHosts(knownHosts); err != nil {
+			return nil, fmt.Errorf("can't set host key verification: %w", err)
+		}
 	}
 
 	r := runner.Process{

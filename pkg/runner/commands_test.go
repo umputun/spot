@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/umputun/spot/pkg/config"
+	cmocks "github.com/umputun/spot/pkg/config/mocks"
 	"github.com/umputun/spot/pkg/executor"
 	"github.com/umputun/spot/pkg/runner/mocks"
 )
@@ -1804,6 +1806,159 @@ func Test_execCmd_ScriptAcceptsDeclaredVarsOnly(t *testing.T) {
 			assert.Equal(t, tt.registered, resp.registered)
 		})
 	}
+}
+
+func Test_execSecretsFile(t *testing.T) {
+	type deps struct {
+		run    *mocks.InterfaceMock
+		writer *mocks.PrivateWriterMock
+		reads  []string
+	}
+	prep := func(cmd config.Cmd) (*deps, execCmd) {
+		d := &deps{}
+		d.run = &mocks.InterfaceMock{RunFunc: func(context.Context, string, *executor.RunOpts) ([]string, error) { return nil, nil }}
+		d.writer = &mocks.PrivateWriterMock{
+			HostVerifiedFunc:     func() bool { return true },
+			WritePrivateFileFunc: func(context.Context, string, []byte) error { return nil },
+		}
+		cmd.Name = "install"
+		cmd.SecretsFile = &config.SecretsFileInternal{Dest: "/srv/app/.env",
+			Vars: []config.SecretsFileVar{{Name: "A", Key: "k1"}, {Name: "B", Key: "k2", Field: "id"}}}
+		return d, execCmd{exec: d.run, tsk: &config.Task{Name: "test"}, hostAddr: "h1:22", hostName: "h1", cmd: cmd, writer: d.writer,
+			secret: func(key string) (string, error) {
+				d.reads = append(d.reads, key)
+				return map[string]string{"k1": "val$1", "k2": `{"id": "val2"}`}[key], nil
+			}}
+	}
+	ctx := context.Background()
+
+	t.Run("installed", func(t *testing.T) {
+		d, ec := prep(config.Cmd{})
+		resp, err := ec.SecretsFile(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, " {secrets_file: /srv/app/.env, vars: 2}", resp.details)
+		assert.Empty(t, resp.verbose)
+		require.Len(t, d.writer.WritePrivateFileCalls(), 1)
+		assert.Equal(t, "/srv/app/.env", d.writer.WritePrivateFileCalls()[0].Remote)
+		assert.Equal(t, "A=\"val\\$1\"\nB=\"val2\"\n", string(d.writer.WritePrivateFileCalls()[0].Content))
+		assert.Empty(t, d.run.RunCalls(), "no shell involved")
+	})
+
+	t.Run("dst and keys not templated", func(t *testing.T) {
+		d, ec := prep(config.Cmd{Environment: map[string]string{"k1": "other"}})
+		ec.cmd.SecretsFile.Dest = "/srv/$k1/.env"
+		ec.cmd.SecretsFile.Vars = []config.SecretsFileVar{{Name: "A", Key: "$k1"}, {Name: "B", Key: "{SPOT_REMOTE_HOST}"}}
+		ec.secret = func(key string) (string, error) {
+			d.reads = append(d.reads, key)
+			return "val", nil
+		}
+		_, err := ec.SecretsFile(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, "/srv/$k1/.env", d.writer.WritePrivateFileCalls()[0].Remote)
+		assert.Equal(t, []string{"$k1", "{SPOT_REMOTE_HOST}"}, d.reads)
+	})
+
+	t.Run("dry run", func(t *testing.T) {
+		d, ec := prep(config.Cmd{Condition: "true"})
+		ec.dry, ec.writer = true, nil
+		resp, err := ec.SecretsFile(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, " {secrets_file: /srv/app/.env, vars: 2}", resp.details)
+		assert.Empty(t, d.reads)
+		assert.Empty(t, d.run.RunCalls())
+	})
+
+	t.Run("no connection", func(t *testing.T) {
+		d, ec := prep(config.Cmd{Condition: "true"})
+		ec.writer = nil
+		_, err := ec.SecretsFile(ctx)
+		require.EqualError(t, err, "can't install secrets file /srv/app/.env, it needs a remote host")
+		assert.Empty(t, d.reads)
+		assert.Empty(t, d.run.RunCalls())
+	})
+
+	t.Run("host not verified", func(t *testing.T) {
+		d, ec := prep(config.Cmd{Condition: "true"})
+		d.writer.HostVerifiedFunc = func() bool { return false }
+		_, err := ec.SecretsFile(ctx)
+		require.EqualError(t, err, "can't install secrets file /srv/app/.env on h1:22, it requires --known-hosts")
+		assert.Empty(t, d.reads)
+		assert.Empty(t, d.run.RunCalls())
+		assert.Empty(t, d.writer.WritePrivateFileCalls())
+	})
+
+	t.Run("condition passed", func(t *testing.T) {
+		d, ec := prep(config.Cmd{Condition: "test -f /srv/app/compose.yml"})
+		_, err := ec.SecretsFile(ctx)
+		require.NoError(t, err)
+		assert.Len(t, d.run.RunCalls(), 1)
+		assert.Len(t, d.writer.WritePrivateFileCalls(), 1)
+	})
+
+	t.Run("condition failed", func(t *testing.T) {
+		d, ec := prep(config.Cmd{Condition: "test -f /srv/app/compose.yml"})
+		d.run.RunFunc = func(context.Context, string, *executor.RunOpts) ([]string, error) { return nil, errors.New("oh my") }
+		resp, err := ec.SecretsFile(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, " {skip: install}", resp.details)
+		assert.Empty(t, d.reads)
+		assert.Empty(t, d.writer.WritePrivateFileCalls())
+	})
+
+	t.Run("provider failed", func(t *testing.T) {
+		d, ec := prep(config.Cmd{})
+		ec.secret = func(string) (string, error) { return "", errors.New("oh my") }
+		_, err := ec.SecretsFile(ctx)
+		require.EqualError(t, err, `can't make secrets file /srv/app/.env for h1:22: variable "A", secret "k1": oh my`)
+		var execErr *execCmdErr
+		require.ErrorAs(t, err, &execErr)
+		assert.Empty(t, d.writer.WritePrivateFileCalls())
+	})
+
+	t.Run("write failed", func(t *testing.T) {
+		d, ec := prep(config.Cmd{})
+		d.writer.WritePrivateFileFunc = func(context.Context, string, []byte) error { return errors.New("oh my") }
+		_, err := ec.SecretsFile(ctx)
+		require.EqualError(t, err, "can't install secrets file on h1:22: oh my")
+	})
+
+	t.Run("canceled between keys", func(t *testing.T) {
+		cctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		d, ec := prep(config.Cmd{})
+		read := ec.secret
+		ec.secret = func(key string) (string, error) {
+			cancel()
+			return read(key)
+		}
+		_, err := ec.SecretsFile(cctx)
+		require.ErrorContains(t, err, context.Canceled.Error())
+		assert.Equal(t, []string{"k1"}, d.reads)
+		assert.Empty(t, d.writer.WritePrivateFileCalls())
+	})
+
+	t.Run("same values on all hosts and in all tasks, one read per key", func(t *testing.T) {
+		n := 0
+		provider := &cmocks.SecretsProviderMock{GetFunc: func(key string) (string, error) {
+			n++
+			return fmt.Sprintf(`{"id": "%s-%d"}`, key, n), nil
+		}}
+		fname := filepath.Join(t.TempDir(), "spot.yml")
+		require.NoError(t, os.WriteFile(fname, []byte("tasks: [{name: t1, commands: [{script: echo 1}]}]\n"), 0o600))
+		pbook, err := config.New(fname, nil, provider)
+		require.NoError(t, err)
+
+		contents := map[string]bool{}
+		for range 4 {
+			d, ec := prep(config.Cmd{})
+			ec.secret = pbook.Secret
+			_, err := ec.SecretsFile(ctx)
+			require.NoError(t, err)
+			contents[string(d.writer.WritePrivateFileCalls()[0].Content)] = true
+		}
+		assert.Len(t, contents, 1)
+		assert.Len(t, provider.GetCalls(), 2)
+	})
 }
 
 func Test_execCmd_prepScript(t *testing.T) {

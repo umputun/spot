@@ -12,11 +12,11 @@ Spot is a powerful and easy-to-use tool for effortless deployment and configurat
 - Support for remote hosts specified directly or through [inventory](#inventory) files or URLs.
 - Everything can be defined in a [simple YAML](#full-playbook-example) or TOML file.
 - Run [scripts](#script-execution) on remote hosts and the localhost.
-- Built-in [commands](#command-types): script, copy, sync, delete, echo, and wait.
+- Built-in [commands](#command-types): script, copy, sync, delete, echo, wait, line, and secrets_file.
 - [Concurrent](#rolling-updates) execution of a task on multiple hosts.
 - Ability to wait for a specific condition before executing the next command.
 - Customizable environment variables.
-- Support for [secrets](#secrets) stored in the [built-in](#built-in-secrets-provider) secrets storage, [Vault](#hashicorp-vault-secrets-provider), [ansible vault](#ansible-vault-secrets-provider) or [AWS Secrets Manager](#aws-secrets-manager-secrets-provider).
+- Support for [secrets](#secrets) stored in the [built-in](#built-in-secrets-provider) secrets storage, [Vault](#hashicorp-vault-secrets-provider), [ansible vault](#ansible-vault-secrets-provider), [AWS Secrets Manager](#aws-secrets-manager-secrets-provider) or [stash](#stash-secrets-provider).
 - Ability to [override](#command-options) list of destination hosts, ssh username and ssh key file.
 - Skip or execute only specific commands.
 - Catch errors and execute a command hook on the local host.
@@ -136,6 +136,7 @@ Spot supports the following command-line options:
 - `--timeout`: Sets the SSH timeout. Defaults to `30s`. User can also set the environment variable `$SPOT_TIMEOUT` to define the SSH timeout.
 - `--ssh-agent`: Enables using the SSH agent for authentication. Defaults to `false`. Users can also set the environment variable `SPOT_SSH_AGENT` to define the value.
   When `-k`/`--key` is also given, the agent key matching it is offered first and the other agent keys follow in agent order. This helps with agents holding many keys, since the SSH server stops after `MaxAuthTries` (default 6) failed keys. The matching public key is read from `<key>.pub` if it exists, otherwise from the key file itself (this works for passphrase-protected OpenSSH keys too). PEM-encrypted keys and hardware-backed (`sk-*`) keys need the `.pub` file next to them. Only `-k` is used for this: the playbook's `ssh_key` is ignored when `--ssh-agent` is set. Note that the other agent keys are still offered after the matching one, so a host that accepts a *different* agent key can still be pushed past `MaxAuthTries` when that key sits close to the limit.
+- `--known-hosts`: Specifies a `known_hosts` file and makes Spot verify SSH host keys against it: a connection to a host that is not in the file, or that presents another key, fails. Not set by default, and then host keys are not verified. An empty or missing file path is an error, and the option is ignored with `--local`. Users can also set the environment variable `SPOT_KNOWN_HOSTS` to define the value. It is required by the [stash](#stash-secrets-provider) provider and by the [`secrets_file`](#secrets_file) command. The file has to hold the raw keys of the hosts: `@cert-authority` entries are not supported, and lines that can't be parsed are skipped. Leave out `@cert-authority` lines matching the hosts, as they can make a host with a valid key fail with a key mismatch.
 - `--forward-ssh-agent`: Enables forwarding of connections from an authentication agent. Defaults to `false`. Users can also set the environment variable `SPOT_FORWARD_SSH_AGENT` to define the value.
 - `--shell` - shell for remote ssh execution, default is `/bin/sh`. Users can also set the environment variable `SPOT_SHELL` to define the value.  
 - `--temp` - temporary directory for remote execution, default is `/tmp`. The directory must be writable by the SSH user. Users can also set the environment variable `SPOT_TEMP` to define the value.
@@ -154,7 +155,7 @@ Spot supports the following command-line options:
 - `--dbg`: Enables debug mode, providing even more detailed output and error messages during the task execution and diagnostic messages.
 - `-h` `--help`: Displays the help message, listing all available command-line options.
 
-**Security Note**: Spot does not verify SSH host keys: it connects to a host presenting any key and does not read `known_hosts`. Use it over networks where hosts can't be impersonated.
+**Security Note**: Without `--known-hosts` Spot does not verify SSH host keys: it connects to a host presenting any key and does not read `known_hosts`. Set `--known-hosts`, or use Spot over networks where hosts can't be impersonated.
 
 ## Basic Concepts
 
@@ -557,14 +558,40 @@ The `line` command:
 - Supports sudo for files requiring elevated permissions
 - Supports variable substitution in all fields
 
+#### `secrets_file`
+
+Installs a [compose env file](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/) on the remote host with values from the [secrets provider](#secrets). Installing the file doesn't put the values into a command line, the environment of a command, a temporary script or a log, and the file is never readable by other users.
+
+```yaml
+- name: install secrets
+  secrets_file:
+    dst: /srv/app/deploy.env
+    vars:
+      - {name: DB_PASSWORD, key: app/secrets/db}
+      - {name: AWS_ACCESS_KEY_ID, key: app/secrets/aws, field: id}
+      - {name: AWS_SECRET_ACCESS_KEY, key: app/secrets/aws, field: secret}
+```
+
+- `dst`: absolute path of the file. It is written literally, so variables are not supported, and neither are `~`, `..` and other non-normalized paths.
+- `vars`: list of variables, written in the same order. `name` is the variable name, `key` is the key in the secrets provider, written literally too. `field` takes a field of a value that holds a JSON object; the field has to be a non-empty string.
+
+The `secrets_file` command:
+- Requires `--known-hosts`, whichever provider is used
+- Is remote only and uses SFTP without `sudo`: `local` and `sudo` options, set for the task included, are rejected when the playbook is loaded, and the command fails with `--local`
+- Reads values when the command runs, after its `cond`, and not on a dry run. A value is read once per run, so all hosts get the same one. A missing or empty value fails the command and leaves the existing file as it was
+- Writes the file with mode `0600` to a private staging directory next to `dst` and renames it into place. The server has to support the `posix-rename@openssh.com` SFTP extension. `dst` has to be in an existing directory, writable by the SSH user, and only trusted users should be able to write to it
+- Doesn't mask values: if a later command prints the file, they show up in the output
+
+To keep the old container running when the install fails, place `secrets_file` before the commands that stop or recreate it, without `ignore_errors`, and don't stop or recreate it from `on_exit`. A skipped install counts as a success, so it should be either unconditional or share `cond`, `only_on` and other filters with those commands. The command covers a single host: when it fails on one host, the hosts already done keep their new file.
+
 ### Command options
 
 Each command type supports the following options:
 
 - `ignore_errors`: if set to `true` the command will not fail the task in case of an error.
 - `no_auto`: if set to `true` the command will not be executed automatically, but can be executed manually using the `--only` flag.
-- `local`: if set to `true` the command will be executed on the local host (the one running the `spot` command) instead of the remote host(s).
-- `sudo`: if set to `true` the command will be executed with `sudo` privileges. This option is not supported for `sync` command type but can be used with any other command type.
+- `local`: if set to `true` the command will be executed on the local host (the one running the `spot` command) instead of the remote host(s). This option is not supported for `secrets_file` command type.
+- `sudo`: if set to `true` the command will be executed with `sudo` privileges. This option is not supported for `sync` and `secrets_file` command types but can be used with any other command type.
 - `sudo_password`: specifies the secret key containing the sudo password. When set, the password will be piped to `sudo -S` for authentication. Requires the secret to be loaded via the `secrets` option.
 - `only_on`: allows to set a list of host names or addresses where the command will be executed. For example, `only_on: [host1, host2]` will execute a command on `host1` and `host2` only. This option also supports reversed conditions, so if a user wants to execute a command on all hosts except some, `!` prefix can be used. For example, `only_on: [!host1, !host2]` will execute a command on all hosts except `host1` and `host2`. 
 
@@ -636,7 +663,7 @@ Example using sudo with password authentication:
 
 **Security Note**: When using `sudo_password`, the password is briefly visible in the process list on the remote host during execution. This is an inherent limitation of piping passwords to `sudo -S`. While this approach is common in automation tools, be aware that any user on the remote system could potentially see the password via `ps` during execution. Consider this trade-off when deciding whether to use this feature in your environment.
 
-currently conditions can be used with `script` and `echo` command types only.
+currently conditions can be used with `script`, `echo`, `line` and `secrets_file` command types only.
 
 ### Deferred actions (`on_exit`)
 
@@ -1069,7 +1096,7 @@ Spot supports rolling updates, which means that the tasks will be executed on th
 
 ## Secrets
 
-Spot supports secrets, which are encrypted string values that can be used in the playbook file. This feature is useful for storing sensitive information, such as passwords or API keys. Secrets are encrypted, and their values are decrypted at runtime. Spot supports three types of secret providers: built-in, Hashicorp Vault, and AWS Secrets Manager. Other providers can be added by implementing the `SecretsProvider` interface with a single `GetSecrets` method.
+Spot supports secrets, which are string values held by a secrets provider that can be used in the playbook file. This feature is useful for storing sensitive information, such as passwords or API keys. Values are read from the provider at runtime, decrypted if the provider stores them encrypted. Spot supports these secret providers: built-in, Hashicorp Vault, AWS Secrets Manager, Ansible Vault, and stash. Other providers can be added by implementing the `SecretsProvider` interface with a single `Get` method, which can be called concurrently for different keys.
 
 Using secrets is simple. First, users need to define a secret provider in the command line options or environment variables. Then, users can add secrets to any command in the playbook file by setting `options.secrets`, as shown in the following example:
 
@@ -1102,6 +1129,7 @@ tasks:
       secrets: [user, password, token]
 ```
 
+To install secrets on a host as a compose env file, without passing them to commands, use the [`secrets_file`](#secrets_file) command.
 
 ### Built-in Secrets Provider
 
@@ -1154,6 +1182,24 @@ Spot gives the ability to use full encrypted `YAML` files by [ansbile-vault](htt
 `--secrets.ansible.secret` or `$SPOT_SECRETS_ANSIBLE_SECRET` secret string for decrypting ansible-vault file
 
 note: encrypted values in the vault should be in the following format `key[string]:value[string]` without nested `lists` and `maps`.
+
+### Stash Secrets Provider
+
+Spot supports [stash](https://github.com/umputun/stash) as a secrets provider. To use it, a user needs to set the following command line options or environment variables:
+
+- `--secrets.provider=stash`: selects the stash secrets provider.
+- `--secrets.stash.url` or `$SPOT_SECRETS_STASH_URL`: the stash server URL. It has to be `https`, with an optional path.
+- `--secrets.stash.token` or `$SPOT_SECRETS_STASH_TOKEN`: the stash API token. A read-only token limited to the needed key prefixes is enough.
+- `--known-hosts` or `$SPOT_KNOWN_HOSTS`: required with this provider, unless `--local` is set.
+
+Network errors and temporary server errors are retried for up to one minute per key. A value can't be longer than 1 MiB, and values encrypted by a stash client are refused. Stash encrypts values at rest only when its encrypted storage is enabled, and only for keys with a `secrets` path segment, such as `app/secrets/db`, so keep sensitive values under such keys.
+
+The [`secrets_file`](#secrets_file) command is the recommended way to use this provider. With `options.secrets` it works like the other providers, with the same limits:
+- the key is also the name of the environment variable, so only flat names such as `DB_PASSWORD` work, and keys with a path don't
+- values are read when the playbook is loaded, on dry runs too
+- values are passed to commands in the command line or in a temporary script
+
+Local scripts inherit the environment of Spot, the token set with `$SPOT_SECRETS_STASH_TOKEN` included.
 
 ### Managing Secrets with `spot-secrets`
 

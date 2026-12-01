@@ -27,6 +27,7 @@ import (
 
 //go:generate moq -out mocks/connector.go -pkg mocks -skip-ensure -fmt goimports . Connector
 //go:generate moq -out mocks/playbook.go -pkg mocks -skip-ensure -fmt goimports . Playbook
+//go:generate moq -out mocks/private_writer.go -pkg mocks -skip-ensure -fmt goimports . privateWriter:PrivateWriterMock
 
 // Process is a struct that holds the information needed to run a process.
 // It responsible for running a task on a target hosts.
@@ -58,8 +59,15 @@ type Playbook interface {
 	TasksByTag(tag string) []string
 	TargetHosts(name string) ([]config.Destination, error)
 	AllSecretValues() []string
+	Secret(key string) (string, error)
 	UpdateTasksTargets(vars map[string]string)
 	UpdateRegisteredVars(vars map[string]string)
+}
+
+// privateWriter is the part of a remote connection used to install secrets files.
+type privateWriter interface {
+	HostVerified() bool
+	WritePrivateFile(ctx context.Context, remote string, content []byte) error
 }
 
 // ProcResp holds the information about processed commands and hosts.
@@ -187,16 +195,17 @@ func (p *Process) runTaskOnHost(ctx context.Context, tsk *config.Task, hostAddr,
 	stTask := time.Now()
 
 	var remote executor.Interface
+	var writer privateWriter
 	if p.anyRemoteCommand(tsk) && !p.Local {
 		// make remote executor only if there is a remote command in the task and not in local mode
-		var err error
-		remote, err = p.Connector.Connect(ctx, hostAddr, hostName, user)
+		conn, err := p.Connector.Connect(ctx, hostAddr, hostName, user)
 		if err != nil {
 			if hostName != "" {
 				return taskOnHostResp{}, fmt.Errorf("can't connect to %s, user: %s: %w", hostName, user, err)
 			}
 			return taskOnHostResp{}, err
 		}
+		remote, writer = conn, conn
 		defer remote.Close()
 		report(hostAddr, hostName, "run task %q, commands: %d\n", tsk.Name, len(tsk.Commands))
 	} else {
@@ -233,7 +242,8 @@ func (p *Process) runTaskOnHost(ctx context.Context, tsk *config.Task, hostAddr,
 		stCmd := time.Now()
 
 		ec := execCmd{cmd: cmd, hostAddr: hostAddr, hostName: hostName, tsk: &activeTask, exec: remote,
-			verbose: p.Verbose, verbose2: p.Verbose2, sshShell: p.SSHShell, sshTmpDir: p.tempDir(cmd), onExit: cmd.OnExit}
+			verbose: p.Verbose, verbose2: p.Verbose2, sshShell: p.SSHShell, sshTmpDir: p.tempDir(cmd), onExit: cmd.OnExit,
+			dry: p.Dry, secret: p.Playbook.Secret, writer: writer}
 		ec = p.pickCmdExecutor(cmd, ec, hostAddr, hostName) // pick executor on dry run or local command
 
 		repHostAddr, repHostName := ec.hostAddr, ec.hostName
@@ -336,6 +346,9 @@ func (p *Process) execCommand(ctx context.Context, ec execCmd) (resp execCmdResp
 	case ec.cmd.Line.File != "" && ec.cmd.Line.Match != "":
 		log.Printf("[DEBUG] line manipulation on %s", ec.hostAddr)
 		return ec.Line(ctx)
+	case ec.cmd.SecretsFile != nil:
+		log.Printf("[DEBUG] install secrets file on %s", ec.hostAddr)
+		return ec.SecretsFile(ctx)
 	default:
 		return execCmdResp{}, fmt.Errorf("unknown command %q", ec.cmd.Name)
 	}

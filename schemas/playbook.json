@@ -309,6 +309,10 @@
           "$ref": "#/definitions/lineSpec",
           "description": "File line manipulation"
         },
+        "secrets_file": {
+          "$ref": "#/definitions/secretsFileSpec",
+          "description": "Install a compose env file with values from the secrets provider"
+        },
         "env": {
           "type": "object",
           "additionalProperties": {
@@ -366,6 +370,9 @@
         },
         {
           "required": ["line"]
+        },
+        {
+          "required": ["secrets_file"]
         }
       ]
     },
@@ -524,6 +531,44 @@
           "type": "string",
           "default": "5s",
           "description": "Time between checks (e.g., '1s', '5s')"
+        }
+      }
+    },
+    "secretsFileSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dst", "vars"],
+      "properties": {
+        "dst": {
+          "type": "string",
+          "pattern": "^/[^${}]*$",
+          "description": "Absolute path of the file on the remote host, variables are not supported"
+        },
+        "vars": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "key"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
+                "description": "Variable name"
+              },
+              "key": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Key in the secrets provider"
+              },
+              "field": {
+                "type": "string",
+                "description": "Field of the value, for a value with a JSON object"
+              }
+            }
+          },
+          "description": "Variables of the file"
         }
       }
     },

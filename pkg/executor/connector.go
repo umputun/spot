@@ -3,16 +3,19 @@ package executor
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 // Connector provides factory methods to create Remote executor. Each executor is connected to a single SSH hostAddr.
@@ -22,6 +25,7 @@ type Connector struct {
 	enableAgent           bool
 	enableAgentForwarding bool
 	preferredKey          ssh.PublicKey // agent key offered first, resolved once from privateKey in WithAgent
+	hostKeyCallback       ssh.HostKeyCallback
 	logs                  Logs
 }
 
@@ -140,6 +144,45 @@ func (c *Connector) WithAgentForwarding() *Connector {
 	return c
 }
 
+// WithKnownHosts enables verification of host keys against a known_hosts file. Only raw host keys are
+// supported, @cert-authority entries are not.
+func (c *Connector) WithKnownHosts(file string) (*Connector, error) {
+	callback, err := knownhosts.New(file)
+	if err != nil {
+		return nil, fmt.Errorf("can't load known hosts: %w", err)
+	}
+	log.Printf("[DEBUG] verify host keys with %q", file)
+	c.hostKeyCallback = callback
+	return c, nil
+}
+
+// hostKeyAlgorithms returns the algorithms of the keys recorded for the host, nil for an unknown host.
+// without it the key type is negotiated in the default order, and a host with several keys is
+// rejected when the negotiated one is not recorded.
+func (c *Connector) hostKeyAlgorithms(host string, remote net.Addr) []string {
+	throwaway, err := ssh.NewPublicKey(ed25519.PublicKey(make([]byte, ed25519.PublicKeySize)))
+	if err != nil {
+		return nil
+	}
+	var keyErr *knownhosts.KeyError
+	if !errors.As(c.hostKeyCallback(host, remote, throwaway), &keyErr) {
+		return nil
+	}
+	var res []string
+	for _, known := range keyErr.Want {
+		algos := []string{known.Key.Type()}
+		if known.Key.Type() == ssh.KeyAlgoRSA { // the key type, its sha1 signature is not offered
+			algos = []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}
+		}
+		for _, algo := range algos {
+			if !slices.Contains(res, algo) {
+				res = append(res, algo)
+			}
+		}
+	}
+	return res
+}
+
 // Connect connects to a remote hostAddr and returns a remote executer, caller must close.
 func (c *Connector) Connect(ctx context.Context, hostAddr, hostName, user string) (*Remote, error) {
 	log.Printf("[DEBUG] connect to %q (%s), user %q", hostAddr, hostName, user)
@@ -147,7 +190,8 @@ func (c *Connector) Connect(ctx context.Context, hostAddr, hostName, user string
 	if err != nil {
 		return nil, err
 	}
-	return &Remote{client: client, hostAddr: hostAddr, hostName: hostName, logs: c.logs.WithHost(hostAddr, hostName)}, nil
+	return &Remote{client: client, hostAddr: hostAddr, hostName: hostName, logs: c.logs.WithHost(hostAddr, hostName),
+		hostVerified: c.hostKeyCallback != nil}, nil
 }
 
 func (c *Connector) forwardAgent(client *ssh.Client) error {
@@ -200,6 +244,10 @@ func (c *Connector) sshClient(ctx context.Context, host, user string) (session *
 	if err != nil {
 		_ = conn.Close() // release the dialed connection, the handshake never started
 		return nil, fmt.Errorf("failed to create ssh config: %w", err)
+	}
+	if c.hostKeyCallback != nil {
+		conf.HostKeyCallback = c.hostKeyCallback
+		conf.HostKeyAlgorithms = c.hostKeyAlgorithms(host, conn.RemoteAddr())
 	}
 	ncc, chans, reqs, err := ssh.NewClientConn(conn, host, conf)
 	if agentConn != nil {

@@ -44,6 +44,7 @@ sudo apk add spot_v<VERSION>_linux_amd64.apk
     --timeout=DURATION   SSH timeout (default: 30s, env: $SPOT_TIMEOUT)
     --ssh-agent          Use SSH agent; with -k, the matching agent key is offered first (env: $SPOT_SSH_AGENT)
     --forward-ssh-agent  Forward SSH agent to remote (env: $SPOT_FORWARD_SSH_AGENT)
+    --known-hosts=FILE   Verify SSH host keys against a known_hosts file (default: not verified, env: $SPOT_KNOWN_HOSTS)
     --shell=PATH         Remote shell (default: /bin/sh, env: $SPOT_SHELL)
     --temp=DIR           Remote temp directory (default: /tmp, env: $SPOT_TEMP)
 -i, --inventory=FILE     Inventory file or URL (env: $SPOT_INVENTORY)
@@ -399,6 +400,32 @@ Manipulate lines in a file by regex pattern.
 
 **Note:** Only one operation (delete, replace, append) per command.
 
+### secrets_file
+
+Install a compose env file on the remote host with values from the secrets provider.
+
+```yaml
+- name: install secrets
+  secrets_file:
+    dst: /srv/app/deploy.env
+    vars:
+      - {name: DB_PASSWORD, key: app/secrets/db}
+      - {name: AWS_ACCESS_KEY_ID, key: app/secrets/aws, field: id}
+      - {name: AWS_SECRET_ACCESS_KEY, key: app/secrets/aws, field: secret}
+```
+
+**Secrets file parameters:**
+- `dst`: absolute path of the file, literal (no variables), in an existing directory only trusted users can write to
+- `vars`: list of variables, `name` and `key` are literal and required
+- `field`: field of a JSON object value, has to be a non-empty string (optional)
+
+**Notes:**
+- Requires `--known-hosts` with every provider. Remote only, over SFTP: `local`, `sudo` and `--local` are not supported.
+- Installing the file doesn't put values into argv, environment, temp scripts or logs. The file has mode 0600 and is renamed into place.
+- Values are read when the command runs, once per key per run, and not on a dry run. A missing or empty value fails the command and keeps the existing file.
+- Values are not masked if a later command prints the file.
+- Place it before commands that stop or recreate containers, without `ignore_errors`, and don't stop or recreate in `on_exit`. A skipped install counts as a success: make it unconditional, or share `cond`, `only_on` and filters with those commands. If it fails on one host, hosts already done keep their new file.
+
 ## Command Options
 
 Options can be set at command level or task level (applies to all commands in task).
@@ -453,7 +480,7 @@ Execute command only if condition is met.
   cond: "! test -f /var/run/app.pid"
 ```
 
-**Note:** Conditionals work with `script` and `echo` commands only.
+**Note:** Conditionals work with `script`, `echo`, `line` and `secrets_file` commands only.
 
 ## Deferred Actions (on_exit)
 
@@ -707,6 +734,17 @@ spot --secrets.provider=ansible-vault \
      --secrets.ansible.secret="vault-password"
 ```
 
+### Stash
+
+```bash
+spot --secrets.provider=stash \
+     --secrets.stash.url=https://stash.example.com \
+     --secrets.stash.token=$STASH_TOKEN \
+     --known-hosts=known_hosts
+```
+
+Requires `--known-hosts`, unless `--local` is set. Use a file with raw host keys, without `@cert-authority` lines matching the hosts: those can make a host with a valid key fail with a key mismatch. Stash encrypts at rest only keys with a `secrets` path segment, when its encrypted storage is enabled. Prefer `secrets_file`: with `options.secrets` only flat key names work, and values are read on load, dry runs included, and passed in the command line or a temp script.
+
 ### Using Secrets in Playbook
 
 ```yaml
@@ -830,6 +868,7 @@ When user describes deployment needs:
    - Wait for services → `wait`
    - Delete files → `delete`
    - Modify config lines → `line`
+   - Install secrets as a compose env file → `secrets_file`
 
 4. Identify options needed:
    - Need sudo?
@@ -952,7 +991,7 @@ spot -o command-name -t prod
 - Two formats: full (multiple tasks/targets) and simplified (single task)
 - Commands execute sequentially within a task
 - Use `--concurrent=N` for parallel execution across hosts
-- Secrets are never shown in output
+- Secrets loaded with `options.secrets` are masked in output, values installed by `secrets_file` are not
 - `--dry` is safe way to test playbooks
 - Variables use `{VAR}`, `${VAR}`, or `$VAR` syntax
 - Relative paths resolve from current working directory, not playbook location

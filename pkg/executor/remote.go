@@ -2,12 +2,14 @@ package executor
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"time"
@@ -18,10 +20,16 @@ import (
 
 // Remote executes commands on remote server, via ssh. Not thread-safe.
 type Remote struct {
-	client   *ssh.Client
-	hostAddr string
-	hostName string
-	logs     Logs
+	client       *ssh.Client
+	hostAddr     string
+	hostName     string
+	logs         Logs
+	hostVerified bool
+}
+
+// HostVerified reports whether the host key of this connection was verified against known hosts.
+func (ex *Remote) HostVerified() bool {
+	return ex.hostVerified
 }
 
 // Close connection to remote server.
@@ -239,8 +247,8 @@ func (ex *Remote) Delete(ctx context.Context, remoteFile string, opts *DeleteOpt
 				continue
 			}
 
-			path := walker.Path()
-			relPath, e := filepath.Rel(remoteFile, path)
+			walked := walker.Path()
+			relPath, e := filepath.Rel(remoteFile, walked)
 			if e != nil {
 				return e
 			}
@@ -259,14 +267,14 @@ func (ex *Remote) Delete(ctx context.Context, remoteFile string, opts *DeleteOpt
 				continue
 			}
 
-			allPaths = append(allPaths, path)
+			allPaths = append(allPaths, walked)
 
 			// skip parent directories of the excluded files, they should survive if the exclusion matches
 			if isDir && isExcludedSubPath(relPath, exclude) {
 				continue
 			}
 
-			pathsToDelete = append(pathsToDelete, path)
+			pathsToDelete = append(pathsToDelete, walked)
 		}
 
 		// no exclusion matched anything, delete the whole tree including parent dirs of the excluded paths.
@@ -368,16 +376,100 @@ type sftpReq struct {
 	client     *ssh.Client
 }
 
+// WritePrivateFile writes content to a remote file with mode 0600, over sftp. The target is replaced by
+// a rename, so it holds either the old content or the new one, and the new one is never readable by others.
+// The directory of the target has to exist and be writable by trusted users only.
+// If the server stops responding during a canceled write, the target may already have been replaced.
+func (ex *Remote) WritePrivateFile(ctx context.Context, remote string, content []byte) error {
+	if ex.client == nil {
+		return errors.New("client is not connected")
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("failed to write file %q: %w", remote, err)
+	}
+	log.Printf("[DEBUG] write private file %s", remote)
+
+	client, session, err := newSftpSession(ex.client)
+	if err != nil {
+		return fmt.Errorf("failed to create sftp client: %w", err)
+	}
+	defer session.Close() // aborts a stuck operation, unless the peer ignores it until the connection closes
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- ex.installPrivateFile(ctx, client, remote, content)
+		_ = client.Close()
+	}()
+
+	select {
+	case err = <-errCh:
+		return err
+	case <-ctx.Done():
+	}
+	// the operation checks ctx by itself and removes its staging, so it needs the session for a while
+	select {
+	case err = <-errCh:
+		return err
+	case <-time.After(sftpCancelGrace):
+		return fmt.Errorf("failed to write file %q: %w", remote, ctx.Err())
+	}
+}
+
+func (ex *Remote) installPrivateFile(ctx context.Context, client *sftp.Client, remote string, content []byte) (err error) {
+	dir := path.Join(path.Dir(remote), ".spot-"+rand.Text())
+	staged := path.Join(dir, path.Base(remote))
+
+	if err = client.Mkdir(dir); err != nil {
+		return fmt.Errorf("failed to write file %q: can't create staging directory: %w", remote, err)
+	}
+	var fh *sftp.File
+	defer func() {
+		if fh != nil && err != nil {
+			_ = fh.Close()
+			_ = client.Remove(staged)
+		}
+		if e := client.RemoveDirectory(dir); e != nil {
+			log.Printf("[WARN] failed to remove staging directory %q: %v", dir, e)
+		}
+	}()
+
+	steps := []struct {
+		name string
+		run  func() error
+	}{
+		{"restrict staging directory", func() error { return client.Chmod(dir, 0o700) }},
+		{"create staged file", func() (e error) {
+			fh, e = client.OpenFile(staged, os.O_WRONLY|os.O_CREATE|os.O_EXCL)
+			return e
+		}},
+		{"restrict staged file", func() error { return fh.Chmod(0o600) }},
+		{"write staged file", func() error { _, e := fh.Write(content); return e }},
+		{"close staged file", func() error { return fh.Close() }},
+		{"rename staged file", func() error { return client.PosixRename(staged, remote) }},
+	}
+	for _, step := range steps {
+		if err = ctx.Err(); err != nil {
+			return fmt.Errorf("failed to write file %q: %w", remote, err)
+		}
+		if err = step.run(); err != nil {
+			return fmt.Errorf("failed to write file %q: can't %s: %w", remote, step.name, err)
+		}
+	}
+	return nil
+}
+
 // newSftpSession opens a per-call sftp client over its own ssh session and returns both. Closing the
 // returned ssh session tears down the channel from outside the sftp mutex, which aborts an in-flight
 // transfer even when a write is stalled with the mutex held; closing the sftp client would instead block
-// on that same mutex. The caller must close both (the sftp client first, then the session).
-// sftpCancelGrace bounds how long a canceled transfer waits for its copy goroutine to unblock after the
-// ssh session is closed. A responsive peer aborts in milliseconds; this grace bounds an app-level wedge
-// (a peer that stops draining the window and ignores the channel close) so it cannot hang the deploy, and
-// past it we return and leave cleanup to the connection teardown. A transport-level wedge (send buffer
-// full, peer host gone, no write deadline) can still block session.Close itself before the grace starts;
-// fully bounding that needs a net.Conn write deadline or ssh keepalive and is left to a follow-up.
+// on that same mutex. The caller must close both, and never close the client where blocking is not allowed,
+// as its Close takes that mutex and waits for the peer.
+// sftpCancelGrace bounds how long a canceled transfer waits for its goroutine. Upload and download close
+// the ssh session first, WritePrivateFile closes it after the wait, so it can remove its staging directory.
+// A responsive peer aborts in milliseconds; this grace bounds an app-level wedge (a peer that stops draining
+// the window and ignores the channel close) so it cannot hang the deploy, and past it we return and leave
+// cleanup to the connection teardown. A transport-level wedge (send buffer full, peer host gone, no write
+// deadline) can still block session.Close itself, outside the grace; fully bounding that needs a net.Conn
+// write deadline or ssh keepalive.
 const sftpCancelGrace = 5 * time.Second
 
 func newSftpSession(client *ssh.Client, opts ...sftp.ClientOption) (*sftp.Client, *ssh.Session, error) {

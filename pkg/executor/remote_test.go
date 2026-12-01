@@ -9,14 +9,19 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-pkgz/fileutils"
+	"github.com/pkg/sftp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 func TestExecuter_UploadAndDownload(t *testing.T) {
@@ -701,6 +706,201 @@ func TestRemote_CloseNoSession(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestRemote_WritePrivateFile(t *testing.T) {
+	ctx := context.Background()
+	hostAndPort, teardown := startTestContainer(t)
+	defer teardown()
+
+	c, err := NewConnector("testdata/test_ssh_key", time.Second*10, MakeLogs(true, false, nil))
+	require.NoError(t, err)
+	sess, err := c.Connect(ctx, hostAndPort, "h1", "test")
+	require.NoError(t, err)
+	defer sess.Close()
+
+	run := func(t *testing.T, cmd string) string {
+		t.Helper()
+		out, e := sess.Run(ctx, cmd, nil)
+		require.NoError(t, e)
+		return strings.Join(out, "\n")
+	}
+	run(t, "mkdir -p /tmp/priv/ro /tmp/priv/target && chmod 555 /tmp/priv/ro")
+
+	t.Run("new file", func(t *testing.T) {
+		require.NoError(t, sess.WritePrivateFile(ctx, "/tmp/priv/new.env", []byte("A=\"1\"\nB=\"2\"\n")))
+		assert.Equal(t, "A=\"1\"\nB=\"2\"", run(t, "cat /tmp/priv/new.env"))
+		assert.Equal(t, "600 test", run(t, "stat -c '%a %U' /tmp/priv/new.env"))
+	})
+
+	t.Run("replaced file", func(t *testing.T) {
+		run(t, "echo longer old content > /tmp/priv/old.env && chmod 644 /tmp/priv/old.env")
+		require.NoError(t, sess.WritePrivateFile(ctx, "/tmp/priv/old.env", []byte("new\n")))
+		assert.Equal(t, "new", run(t, "cat /tmp/priv/old.env"))
+		assert.Equal(t, "600", run(t, "stat -c '%a' /tmp/priv/old.env"))
+	})
+
+	t.Run("large content", func(t *testing.T) {
+		require.NoError(t, sess.WritePrivateFile(ctx, "/tmp/priv/large.env", bytes.Repeat([]byte("x"), 1<<20)))
+		assert.Equal(t, "1048576 600", run(t, "stat -c '%s %a' /tmp/priv/large.env"))
+	})
+
+	t.Run("missing directory", func(t *testing.T) {
+		err := sess.WritePrivateFile(ctx, "/tmp/priv/missing/f.env", []byte("content-marker"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+		require.ErrorContains(t, err, `failed to write file "/tmp/priv/missing/f.env": can't create staging directory`)
+		assert.NotContains(t, err.Error(), "content-marker")
+	})
+
+	t.Run("directory not writable", func(t *testing.T) {
+		err := sess.WritePrivateFile(ctx, "/tmp/priv/ro/f.env", []byte("content"))
+		require.ErrorIs(t, err, os.ErrPermission)
+	})
+
+	t.Run("target is a directory", func(t *testing.T) {
+		err := sess.WritePrivateFile(ctx, "/tmp/priv/target", []byte("content"))
+		require.ErrorContains(t, err, "can't rename staged file")
+		assert.Equal(t, "directory", run(t, "stat -c '%F' /tmp/priv/target"))
+	})
+
+	t.Run("canceled before the write", func(t *testing.T) {
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		run(t, "echo old > /tmp/priv/canceled.env")
+		require.ErrorIs(t, sess.WritePrivateFile(canceled, "/tmp/priv/canceled.env", []byte("new")), context.Canceled)
+		assert.Equal(t, "old", run(t, "cat /tmp/priv/canceled.env"))
+	})
+
+	t.Run("not connected", func(t *testing.T) {
+		require.EqualError(t, (&Remote{}).WritePrivateFile(ctx, "/tmp/f.env", nil), "client is not connected")
+	})
+
+	assert.Empty(t, run(t, "find /tmp/priv -name '.spot-*'"), "no staging left")
+}
+
+func TestRemote_WritePrivateFileStaging(t *testing.T) {
+	const oldContent = "old content"
+	setup := func(t *testing.T) (sess *Remote, dir *testSFTPDir, target string) {
+		t.Helper()
+		dir = &testSFTPDir{root: t.TempDir()}
+		target = filepath.Join(dir.root, "app.env")
+		require.NoError(t, os.WriteFile(target, []byte(oldContent), 0o644))
+		sess = dir.connect(t)
+		return sess, dir, target
+	}
+	assertFiles := func(t *testing.T, root, want string) {
+		t.Helper()
+		entries, err := os.ReadDir(root)
+		require.NoError(t, err)
+		require.Len(t, entries, 1, "no staging left")
+		got, err := os.ReadFile(filepath.Join(root, "app.env"))
+		require.NoError(t, err)
+		assert.Equal(t, want, string(got))
+	}
+
+	t.Run("private before the first write", func(t *testing.T) {
+		sess, dir, target := setup(t)
+		dir.onWrite = func(staged string) {
+			assert.Equal(t, dir.root, filepath.Dir(filepath.Dir(staged)))
+			fi, err := os.Stat(staged)
+			if assert.NoError(t, err) {
+				assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+			}
+			fi, err = os.Stat(filepath.Dir(staged))
+			if assert.NoError(t, err) {
+				assert.Equal(t, os.FileMode(0o700), fi.Mode().Perm())
+			}
+		}
+		require.NoError(t, sess.WritePrivateFile(t.Context(), target, []byte("new content")))
+		assertFiles(t, dir.root, "new content")
+		assert.Equal(t, []string{"Mkdir", "Setstat", "Put", "Setstat", "PosixRename", "Rmdir"}, dir.calls())
+	})
+
+	t.Run("failed rename", func(t *testing.T) {
+		sess, dir, target := setup(t)
+		dir.renameErr = sftp.ErrSSHFxPermissionDenied
+		require.ErrorContains(t, sess.WritePrivateFile(t.Context(), target, []byte("new content")), "can't rename staged file")
+		assertFiles(t, dir.root, oldContent)
+		assert.Equal(t, []string{"Mkdir", "Setstat", "Put", "Setstat", "PosixRename", "Remove", "Rmdir"}, dir.calls())
+		assert.NotContains(t, dir.removedFiles(), target)
+	})
+
+	t.Run("failed write", func(t *testing.T) {
+		sess, dir, target := setup(t)
+		dir.writeErr = sftp.ErrSSHFxFailure
+		require.ErrorContains(t, sess.WritePrivateFile(t.Context(), target, []byte("new content")), "can't write staged file")
+		assertFiles(t, dir.root, oldContent)
+		assert.NotContains(t, dir.calls(), "PosixRename")
+	})
+
+	t.Run("canceled during the write", func(t *testing.T) {
+		sess, dir, target := setup(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		dir.onWrite = func(string) { cancel() }
+		require.ErrorIs(t, sess.WritePrivateFile(ctx, target, []byte("new content")), context.Canceled)
+		assertFiles(t, dir.root, oldContent)
+		assert.NotContains(t, dir.calls(), "PosixRename")
+	})
+
+	t.Run("canceled before the rename", func(t *testing.T) {
+		sess, dir, target := setup(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		dir.onClose = cancel
+		require.ErrorIs(t, sess.WritePrivateFile(ctx, target, []byte("new content")), context.Canceled)
+		assertFiles(t, dir.root, oldContent)
+		assert.NotContains(t, dir.calls(), "PosixRename")
+	})
+
+	t.Run("canceled after the rename", func(t *testing.T) {
+		sess, dir, target := setup(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		dir.onRenamed = cancel
+		require.NoError(t, sess.WritePrivateFile(ctx, target, []byte("new content")))
+		require.ErrorIs(t, ctx.Err(), context.Canceled)
+		assertFiles(t, dir.root, "new content")
+	})
+
+	t.Run("stuck server returns after the grace", func(t *testing.T) {
+		sess, dir, target := setup(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		dir.onWrite = func(string) { cancel(); <-release }
+
+		done := make(chan error, 1)
+		st := time.Now()
+		go func() { done <- sess.WritePrivateFile(ctx, target, []byte("new content")) }()
+		select {
+		case err := <-done:
+			require.ErrorIs(t, err, context.Canceled)
+			assert.GreaterOrEqual(t, time.Since(st), sftpCancelGrace)
+		case <-time.After(sftpCancelGrace + 10*time.Second):
+			t.Fatal("write did not return after the cancel grace")
+		}
+		got, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.Equal(t, oldContent, string(got))
+	})
+}
+
+func TestRemote_HostVerified(t *testing.T) {
+	hostKey := hostSigner(t, "ed25519")
+	addr := startTestSSHServer(t, hostKey)
+	c, err := NewConnector(writeKey(t, t.TempDir(), "key", genEd25519(t), "", false), 10*time.Second, MakeLogs(true, false, nil))
+	require.NoError(t, err)
+
+	sess, err := c.Connect(t.Context(), addr, "h1", "test")
+	require.NoError(t, err)
+	defer sess.Close()
+	assert.False(t, sess.HostVerified())
+
+	c, err = c.WithKnownHosts(writeKnownHosts(t, knownhosts.Line([]string{addr}, hostKey.PublicKey())))
+	require.NoError(t, err)
+	verified, err := c.Connect(t.Context(), addr, "h1", "test")
+	require.NoError(t, err)
+	defer verified.Close()
+	assert.True(t, verified.HostVerified())
+	assert.False(t, sess.HostVerified())
+}
+
 func TestExecuter_findUnmatchedFiles(t *testing.T) {
 	tbl := []struct {
 		name    string
@@ -882,4 +1082,131 @@ func startTestContainer(t *testing.T) (hostAndPort string, teardown func()) {
 	port, err := container.MappedPort(ctx, "2222")
 	require.NoError(t, err)
 	return fmt.Sprintf("%s:%s", host, port.Port()), func() { container.Terminate(ctx) }
+}
+
+type testSFTPDir struct {
+	root      string
+	onWrite   func(file string)
+	onClose   func()
+	onRenamed func()
+	writeErr  error
+	renameErr error
+
+	mu      sync.Mutex
+	methods []string
+	removed []string
+}
+
+func (d *testSFTPDir) connect(t *testing.T) *Remote {
+	t.Helper()
+	addr := serveTestSSH(t, []ssh.Signer{hostSigner(t, "ed25519")}, func(nc ssh.NewChannel) {
+		ch, reqs, err := nc.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			for req := range reqs {
+				_ = req.Reply(req.Type == "subsystem", nil)
+			}
+		}()
+		_ = sftp.NewRequestServer(ch, sftp.Handlers{FileGet: d, FilePut: d, FileCmd: d, FileList: d}).Serve()
+		_ = ch.Close()
+	})
+	c, err := NewConnector(writeKey(t, t.TempDir(), "key", genEd25519(t), "", false), 10*time.Second, MakeLogs(true, false, nil))
+	require.NoError(t, err)
+	sess, err := c.Connect(t.Context(), addr, "h1", "test")
+	require.NoError(t, err)
+	t.Cleanup(func() { sess.Close() })
+	return sess
+}
+
+func (d *testSFTPDir) record(r *sftp.Request) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.methods = append(d.methods, r.Method)
+	if r.Method == "Remove" {
+		d.removed = append(d.removed, r.Filepath)
+	}
+}
+
+func (d *testSFTPDir) calls() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.methods)
+}
+
+func (d *testSFTPDir) removedFiles() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.removed)
+}
+
+func (d *testSFTPDir) Fileread(*sftp.Request) (io.ReaderAt, error) {
+	return nil, sftp.ErrSSHFxOpUnsupported
+}
+
+func (d *testSFTPDir) Filelist(*sftp.Request) (sftp.ListerAt, error) {
+	return nil, sftp.ErrSSHFxOpUnsupported
+}
+
+func (d *testSFTPDir) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	d.record(r)
+	flags := os.O_WRONLY | os.O_CREATE
+	if r.Pflags().Excl {
+		flags |= os.O_EXCL
+	}
+	fh, err := os.OpenFile(r.Filepath, flags, 0o644)
+	if err != nil {
+		return nil, err
+	}
+	return &testSFTPFile{File: fh, dir: d}, nil
+}
+
+func (d *testSFTPDir) Filecmd(r *sftp.Request) error {
+	d.record(r)
+	switch r.Method {
+	case "Mkdir":
+		return os.Mkdir(r.Filepath, 0o755)
+	case "Setstat":
+		return os.Chmod(r.Filepath, r.Attributes().FileMode())
+	case "Remove", "Rmdir":
+		return os.Remove(r.Filepath)
+	}
+	return sftp.ErrSSHFxOpUnsupported
+}
+
+func (d *testSFTPDir) PosixRename(r *sftp.Request) error {
+	d.record(r)
+	if d.renameErr != nil {
+		return d.renameErr
+	}
+	if err := os.Rename(r.Filepath, r.Target); err != nil {
+		return err
+	}
+	if d.onRenamed != nil {
+		d.onRenamed()
+	}
+	return nil
+}
+
+type testSFTPFile struct {
+	*os.File
+	dir *testSFTPDir
+}
+
+func (f *testSFTPFile) WriteAt(p []byte, off int64) (int, error) {
+	if f.dir.onWrite != nil {
+		f.dir.onWrite(f.Name())
+	}
+	if f.dir.writeErr != nil {
+		return 0, f.dir.writeErr
+	}
+	return f.File.WriteAt(p, off)
+}
+
+func (f *testSFTPFile) Close() error {
+	if f.dir.onClose != nil {
+		f.dir.onClose()
+	}
+	return f.File.Close()
 }
