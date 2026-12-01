@@ -22,6 +22,8 @@ import (
 	"github.com/testcontainers/testcontainers-go/wait"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
+
+	"github.com/umputun/spot/internal/testport"
 )
 
 func TestExecuter_UploadAndDownload(t *testing.T) {
@@ -1059,10 +1061,11 @@ func startTestContainer(t *testing.T) (hostAndPort string, teardown func()) {
 	require.NoError(t, err)
 
 	req := testcontainers.ContainerRequest{
-		AlwaysPullImage: true,
-		Image:           "lscr.io/linuxserver/openssh-server:latest",
-		ExposedPorts:    []string{"2222/tcp"},
-		WaitingFor:      wait.ForAll(wait.NewLogStrategy("done."), wait.ForMappedPort("2222/tcp")).WithDeadline(time.Second * 60),
+		AlwaysPullImage:    true,
+		Image:              "lscr.io/linuxserver/openssh-server:latest",
+		ExposedPorts:       []string{"2222/tcp"},
+		HostConfigModifier: testport.Bind(t, "2222/tcp"),
+		WaitingFor:         wait.ForAll(wait.NewLogStrategy("done."), wait.ForMappedPort("2222/tcp")).WithDeadline(time.Second * 60),
 		Env: map[string]string{
 			"PUBLIC_KEY": string(pubKey),
 			"USER_NAME":  "test",

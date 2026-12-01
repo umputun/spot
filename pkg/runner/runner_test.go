@@ -19,6 +19,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
+	"github.com/umputun/spot/internal/testport"
 	"github.com/umputun/spot/pkg/config"
 	cmocks "github.com/umputun/spot/pkg/config/mocks"
 	"github.com/umputun/spot/pkg/executor"
@@ -1652,9 +1653,10 @@ func startTestContainerWithCustomUser(t *testing.T, user string) (hostAndPort st
 	require.NoError(t, err)
 
 	req := testcontainers.ContainerRequest{
-		Image:        "lscr.io/linuxserver/openssh-server:latest",
-		ExposedPorts: []string{"2222/tcp"},
-		WaitingFor:   wait.ForAll(wait.NewLogStrategy("done."), wait.ForMappedPort("2222/tcp")).WithDeadline(time.Second * 60),
+		Image:              "lscr.io/linuxserver/openssh-server:latest",
+		ExposedPorts:       []string{"2222/tcp"},
+		HostConfigModifier: testport.Bind(t, "2222/tcp"),
+		WaitingFor:         wait.ForAll(wait.NewLogStrategy("done."), wait.ForMappedPort("2222/tcp")).WithDeadline(time.Second * 60),
 		Env: map[string]string{
 			"PUBLIC_KEY":  string(pubKey),
 			"USER_NAME":   user,
