@@ -361,6 +361,7 @@ tasks:
       - name: secrets
         secrets_file:
           dst: /tmp/app.env
+          format: compose
           vars:
             - {name: PASSWD, key: app/secrets/passwd}
             - {name: KEY_ID, key: app/secrets/aws, field: id}

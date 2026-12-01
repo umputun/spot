@@ -15,7 +15,7 @@ import (
 
 func TestSecretsFileInternal_Render(t *testing.T) {
 	tbl := []struct{ name, val, field, want string }{
-		{"plain", "value", "", `A="value"`},
+		{"simple", "value", "", `A="value"`},
 		{"spaces and hash", " a # b ", "", `A=" a # b "`},
 		{"single quote", "it's", "", `A="it's"`},
 		{"double quote", `a"b`, "", `A="a\"b"`},
@@ -29,7 +29,7 @@ func TestSecretsFileInternal_Render(t *testing.T) {
 	}
 	for _, tt := range tbl {
 		t.Run(tt.name, func(t *testing.T) {
-			sf := SecretsFileInternal{Vars: []SecretsFileVar{{Name: "A", Key: "k", Field: tt.field}}}
+			sf := SecretsFileInternal{Format: "compose", Vars: []SecretsFileVar{{Name: "A", Key: "k", Field: tt.field}}}
 			res, err := sf.Render(func(string) (string, error) { return tt.val, nil })
 			require.NoError(t, err)
 			assert.Equal(t, tt.want+"\n", string(res))
@@ -37,11 +37,65 @@ func TestSecretsFileInternal_Render(t *testing.T) {
 	}
 
 	t.Run("list order kept", func(t *testing.T) {
-		sf := SecretsFileInternal{Vars: []SecretsFileVar{{Name: "Z", Key: "k1"}, {Name: "A", Key: "k2"}, {Name: "M", Key: "k1"}}}
+		sf := SecretsFileInternal{Format: "compose",
+			Vars: []SecretsFileVar{{Name: "Z", Key: "k1"}, {Name: "A", Key: "k2"}, {Name: "M", Key: "k1"}}}
 		res, err := sf.Render(func(key string) (string, error) { return "val-" + key, nil })
 		require.NoError(t, err)
 		assert.Equal(t, "Z=\"val-k1\"\nA=\"val-k2\"\nM=\"val-k1\"\n", string(res))
 	})
+}
+
+func TestSecretsFileInternal_RenderFormats(t *testing.T) {
+	tbl := []struct{ name, format, val, field, want string }{
+		{"default", "", "value", "", "A=value"},
+		{"plain", "plain", "value", "", "A=value"},
+		{"plain with all allowed punctuation", "plain", "aZ9_./:@%+,=-", "", "A=aZ9_./:@%+,=-"},
+		{"plain base64", "plain", "ab+/cd==", "", "A=ab+/cd=="},
+		{"plain url", "plain", "postgres://u:p@h:5432/db", "", "A=postgres://u:p@h:5432/db"},
+		{"plain field", "plain", `{"id":"AKIA","secret":"x y"}`, "id", "A=AKIA"},
+		{"shell", "shell", "value", "", "A='value'"},
+		{"shell spaces and hash", "shell", " a # b ", "", "A=' a # b '"},
+		{"shell single quote", "shell", "it's", "", `A='it'\''s'`},
+		{"shell only single quotes", "shell", "''", "", `A=''\'''\'''`},
+		{"shell double quote", "shell", `a"b`, "", `A='a"b'`},
+		{"shell backslash", "shell", `a\nb\`, "", `A='a\nb\'`},
+		{"shell dollar", "shell", "$HOME ${X} $(id) $$", "", "A='$HOME ${X} $(id) $$'"},
+		{"shell backtick", "shell", "x`id`y", "", "A='x`id`y'"},
+		{"shell multiline", "shell", "line1\nline2\n", "", "A='line1\nline2\n'"},
+		{"shell field", "shell", `{"secret":"x$y"}`, "secret", "A='x$y'"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			sf := SecretsFileInternal{Format: tt.format, Vars: []SecretsFileVar{{Name: "A", Key: "k", Field: tt.field}}}
+			res, err := sf.Render(func(string) (string, error) { return tt.val, nil })
+			require.NoError(t, err)
+			assert.Equal(t, tt.want+"\n", string(res))
+		})
+	}
+}
+
+func TestSecretsFileInternal_RenderPlainRefused(t *testing.T) {
+	const errMsg = `variable "B", secret "k2": value has characters not allowed in plain format, ` +
+		"use compose for docker compose or shell for bash and dash"
+	tbl := []struct{ name, val string }{
+		{"space", "mark er"}, {"leading space", " marker"}, {"tab", "mark\ter"}, {"newline", "mark\ner"},
+		{"trailing newline", "marker\n"}, {"carriage return", "marker\r"}, {"hash", "mark#er"}, {"single quote", "mark'er"},
+		{"double quote", `mark"er`}, {"backslash", `mark\er`}, {"dollar", "mark$er"}, {"backtick", "mark`er"},
+		{"ampersand", "mark&er"}, {"semicolon", "mark;er"}, {"pipe", "mark|er"}, {"brackets", "mark(er)"},
+		{"braces", "mark{er}"}, {"angle brackets", "mark<er>"}, {"square brackets", "mark[er]"}, {"asterisk", "mark*er"},
+		{"question mark", "mark?er"}, {"exclamation mark", "mark!er"}, {"tilde", "~marker"}, {"caret", "mark^er"},
+		{"unicode", "markerп"},
+	}
+	for _, tt := range tbl {
+		for _, format := range []string{"", "plain"} {
+			t.Run(tt.name+" format "+format, func(t *testing.T) {
+				sf := SecretsFileInternal{Format: format, Vars: []SecretsFileVar{{Name: "A", Key: "k1"}, {Name: "B", Key: "k2"}}}
+				res, err := sf.Render(func(key string) (string, error) { return map[string]string{"k1": "ok", "k2": tt.val}[key], nil })
+				require.EqualError(t, err, errMsg)
+				assert.Nil(t, res)
+			})
+		}
+	}
 }
 
 func TestSecretsFileInternal_RenderFailed(t *testing.T) {
@@ -67,6 +121,13 @@ func TestSecretsFileInternal_RenderFailed(t *testing.T) {
 			assert.Nil(t, res)
 		})
 	}
+
+	t.Run("unknown format", func(t *testing.T) {
+		sf := SecretsFileInternal{Format: "env", Vars: []SecretsFileVar{{Name: "A", Key: "k"}}}
+		res, err := sf.Render(func(string) (string, error) { return "marker", nil })
+		require.EqualError(t, err, `variable "A", secret "k": unknown format "env"`)
+		assert.Nil(t, res)
+	})
 
 	t.Run("read error", func(t *testing.T) {
 		readErr := errors.New("oh my")

@@ -814,6 +814,8 @@ func TestCmd_yamlRoundTrip(t *testing.T) {
 	}{
 		{"script", Cmd{Name: "c1", Script: "ls"}},
 		{"secrets_file", Cmd{Name: "c1", SecretsFile: &SecretsFileInternal{Dest: "/srv/.env", Vars: []SecretsFileVar{{Name: "A", Key: "k"}}}}},
+		{"secrets_file with format", Cmd{Name: "c1", SecretsFile: &SecretsFileInternal{Dest: "/srv/.env", Format: "shell",
+			Vars: []SecretsFileVar{{Name: "A", Key: "k"}}}}},
 	}
 	for _, tt := range tbl {
 		t.Run(tt.name, func(t *testing.T) {
@@ -826,6 +828,13 @@ func TestCmd_yamlRoundTrip(t *testing.T) {
 			assert.Equal(t, tt.cmd.SecretsFile, res.SecretsFile)
 		})
 	}
+
+	t.Run("default secrets_file format omitted", func(t *testing.T) {
+		data, err := yaml.Marshal(Cmd{SecretsFile: &SecretsFileInternal{Dest: "/srv/.env"}})
+		require.NoError(t, err)
+		assert.Contains(t, string(data), "dst: /srv/.env")
+		assert.NotContains(t, string(data), "format:")
+	})
 }
 
 func TestCmd_validate(t *testing.T) {
@@ -910,6 +919,18 @@ func TestCmd_validateSecretsFile(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+		})
+	}
+
+	for _, format := range []string{"", "plain", "compose", "shell"} {
+		t.Run("valid format "+format, func(t *testing.T) {
+			require.NoError(t, (&Cmd{SecretsFile: &SecretsFileInternal{Dest: "/f", Format: format, Vars: ok}}).validate())
+		})
+	}
+	for _, format := range []string{"dotenv", "Plain", " plain", "plain "} {
+		t.Run("invalid format "+format, func(t *testing.T) {
+			err := (&Cmd{SecretsFile: &SecretsFileInternal{Dest: "/f", Format: format, Vars: ok}}).validate()
+			require.EqualError(t, err, fmt.Sprintf("secrets_file format %q is invalid, must be 'plain', 'compose' or 'shell'", format))
 		})
 	}
 }

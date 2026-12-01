@@ -573,6 +573,7 @@ Installs an env file (`.env`) on the remote host with values from the [secrets p
 ```
 
 - `dst`: absolute path of the file. It is written literally, so variables are not supported, and neither are `~`, `..` and other non-normalized paths.
+- `format`: how values are written, `plain` by default, see below.
 - `vars`: list of variables, written in the same order. `name` is the variable name, `key` is the key in the secrets provider, written literally too. `field` takes a field of a value that holds a JSON object; the field has to be a non-empty string.
 
 The `secrets_file` command:
@@ -580,8 +581,12 @@ The `secrets_file` command:
 - Is remote only and uses SFTP without `sudo`: `local` and `sudo` options, set for the task included, are rejected when the playbook is loaded, and the command fails with `--local`
 - Reads values when the command runs, after its `cond`, and not on a dry run. A value is read once per run, so all hosts get the same one. A missing or empty value fails the command and leaves the existing file as it was
 - Writes the file with mode `0600` to a private staging directory next to `dst` and renames it into place. The server has to support the `posix-rename@openssh.com` SFTP extension. `dst` has to be in an existing directory, writable by the SSH user, and only trusted users should be able to write to it
-- Quotes values for docker compose. Other readers of `.env` files use different quoting, and bash and dash can run backticks in a value as a command, so don't source the file
 - Doesn't mask values: if a later command prints the file, they show up in the output
+
+Readers of `.env` files treat quotes and special characters differently, so pick the format for the program that reads the file:
+- `plain`: `NAME=value` without quotes, read the same way by docker compose, `docker run --env-file`, bash, dash and node. Only ASCII letters, digits and `_./:@%+,=-` are allowed. Any other character, such as a space or `$`, fails the command and leaves the existing file as it was, so a rotated password can trigger it. `docker run --env-file` also has its own limit on the length of a line
+- `compose`: values with any characters except NUL, for [docker compose](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/). Don't source this file: bash and dash can run backticks in a value as a command. `docker run --env-file` doesn't read this format correctly
+- `shell`: values with any characters except NUL, for files sourced by bash or dash. Docker compose and `docker run --env-file` don't read this format correctly
 
 To keep the old container running when the install fails, place `secrets_file` before the commands that stop or recreate it, without `ignore_errors`, and don't stop or recreate it from `on_exit`. A skipped install counts as a success, so it should be either unconditional or share `cond`, `only_on` and other filters with those commands. The command covers a single host: when it fails on one host, the hosts already done keep their new file.
 

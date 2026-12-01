@@ -526,6 +526,9 @@ func (cmd *Cmd) validateSecretsFile() error {
 	if !path.IsAbs(sf.Dest) || path.Clean(sf.Dest) != sf.Dest || strings.ContainsAny(sf.Dest, "${}") {
 		return fmt.Errorf("secrets_file dst %q is not a clean absolute path without variables", sf.Dest)
 	}
+	if !slices.Contains([]string{"", "plain", "compose", "shell"}, sf.Format) {
+		return fmt.Errorf("secrets_file format %q is invalid, must be 'plain', 'compose' or 'shell'", sf.Format)
+	}
 	if len(sf.Vars) == 0 {
 		return fmt.Errorf("secrets_file has no vars")
 	}
