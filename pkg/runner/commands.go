@@ -717,7 +717,7 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 	return resp, nil
 }
 
-// SecretsFile installs a compose env file with values from the secrets provider on a target host. Nothing is
+// SecretsFile installs an env file with values from the secrets provider on a target host. Nothing is
 // read before the host is known to be verified and the condition passed, and nothing is read on a dry run.
 func (ec *execCmd) SecretsFile(ctx context.Context) (resp execCmdResp, err error) {
 	dst, vars := ec.cmd.SecretsFile.Dest, ec.cmd.SecretsFile.Vars

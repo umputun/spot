@@ -402,7 +402,7 @@ Manipulate lines in a file by regex pattern.
 
 ### secrets_file
 
-Install a compose env file on the remote host with values from the secrets provider.
+Install an env file (`.env`) on the remote host with values from the secrets provider.
 
 ```yaml
 - name: install secrets
@@ -423,6 +423,7 @@ Install a compose env file on the remote host with values from the secrets provi
 - Requires `--known-hosts` with every provider. Remote only, over SFTP: `local`, `sudo` and `--local` are not supported.
 - Installing the file doesn't put values into argv, environment, temp scripts or logs. The file has mode 0600 and is renamed into place.
 - Values are read when the command runs, once per key per run, and not on a dry run. A missing or empty value fails the command and keeps the existing file.
+- Values are quoted for docker compose. Other `.env` readers use different quoting. Don't source the file: bash and dash can run backticks in a value as a command.
 - Values are not masked if a later command prints the file.
 - Place it before commands that stop or recreate containers, without `ignore_errors`, and don't stop or recreate in `on_exit`. A skipped install counts as a success: make it unconditional, or share `cond`, `only_on` and filters with those commands. If it fails on one host, hosts already done keep their new file.
 
@@ -868,7 +869,7 @@ When user describes deployment needs:
    - Wait for services → `wait`
    - Delete files → `delete`
    - Modify config lines → `line`
-   - Install secrets as a compose env file → `secrets_file`
+   - Install secrets as an env file (`.env`) → `secrets_file`
 
 4. Identify options needed:
    - Need sudo?

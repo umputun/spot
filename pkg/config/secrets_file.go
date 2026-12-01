@@ -24,7 +24,7 @@ type SecretsFileVar struct {
 // dotenvQuoter escapes a value for a double-quoted string of a compose env file
 var dotenvQuoter = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`)
 
-// Render makes a compose env file, reading values with get. A missing or empty value is an error.
+// Render makes an env file, reading values with get. A missing or empty value is an error.
 func (s SecretsFileInternal) Render(get func(key string) (string, error)) ([]byte, error) {
 	var buf bytes.Buffer
 	for _, v := range s.Vars {

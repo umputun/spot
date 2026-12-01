@@ -560,7 +560,7 @@ The `line` command:
 
 #### `secrets_file`
 
-Installs a [compose env file](https://docs.docker.com/compose/how-tos/environment-variables/set-environment-variables/) on the remote host with values from the [secrets provider](#secrets). Installing the file doesn't put the values into a command line, the environment of a command, a temporary script or a log, and the file is never readable by other users.
+Installs an env file (`.env`) on the remote host with values from the [secrets provider](#secrets). Installing the file doesn't put the values into a command line, the environment of a command, a temporary script or a log, and the file is never readable by other users.
 
 ```yaml
 - name: install secrets
@@ -580,6 +580,7 @@ The `secrets_file` command:
 - Is remote only and uses SFTP without `sudo`: `local` and `sudo` options, set for the task included, are rejected when the playbook is loaded, and the command fails with `--local`
 - Reads values when the command runs, after its `cond`, and not on a dry run. A value is read once per run, so all hosts get the same one. A missing or empty value fails the command and leaves the existing file as it was
 - Writes the file with mode `0600` to a private staging directory next to `dst` and renames it into place. The server has to support the `posix-rename@openssh.com` SFTP extension. `dst` has to be in an existing directory, writable by the SSH user, and only trusted users should be able to write to it
+- Quotes values for docker compose. Other readers of `.env` files use different quoting, and bash and dash can run backticks in a value as a command, so don't source the file
 - Doesn't mask values: if a later command prints the file, they show up in the output
 
 To keep the old container running when the install fails, place `secrets_file` before the commands that stop or recreate it, without `ignore_errors`, and don't stop or recreate it from `on_exit`. A skipped install counts as a success, so it should be either unconditional or share `cond`, `only_on` and other filters with those commands. The command covers a single host: when it fails on one host, the hosts already done keep their new file.
@@ -1129,7 +1130,7 @@ tasks:
       secrets: [user, password, token]
 ```
 
-To install secrets on a host as a compose env file, without passing them to commands, use the [`secrets_file`](#secrets_file) command.
+To install secrets on a host as an env file (`.env`), without passing them to commands, use the [`secrets_file`](#secrets_file) command.
 
 ### Built-in Secrets Provider
 

@@ -311,7 +311,7 @@
         },
         "secrets_file": {
           "$ref": "#/definitions/secretsFileSpec",
-          "description": "Install a compose env file with values from the secrets provider"
+          "description": "Install an env file (.env) with values from the secrets provider"
         },
         "env": {
           "type": "object",
