@@ -958,6 +958,17 @@ func TestLocal_SyncDeleteKeepsExcluded(t *testing.T) {
 	}
 	assert.NoFileExists(t, filepath.Join(dstDir, "logs", "old.log"))
 	assert.NoFileExists(t, filepath.Join(dstDir, "stale.txt"))
+
+	t.Run("dot pattern does not match the destination root", func(t *testing.T) {
+		srcDir, dstDir := t.TempDir(), t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dstDir, ".env"), []byte("x"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dstDir, "stale.txt"), []byte("x"), 0o600))
+
+		_, err := l.Sync(context.Background(), srcDir, dstDir, &SyncOpts{Delete: true, Exclude: []string{".*"}})
+		require.NoError(t, err)
+		assert.FileExists(t, filepath.Join(dstDir, ".env"))
+		assert.NoFileExists(t, filepath.Join(dstDir, "stale.txt"))
+	})
 }
 
 func TestLocal_removeExtraDstFiles_InvalidDstPath(t *testing.T) {

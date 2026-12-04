@@ -248,6 +248,9 @@ func (l *Local) removeExtraDstFiles(ctx context.Context, src, dst string, excl [
 		if err != nil {
 			return err
 		}
+		if relPath == "." {
+			return nil
+		}
 
 		// excluded paths are not synced, so they are kept on the destination like the remote sync does
 		if isExcluded(relPath, info.IsDir(), excl) {
