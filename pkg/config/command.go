@@ -167,11 +167,12 @@ func (cmd *Cmd) scriptCommand(inp string) string {
 		res += strings.Join(envs, "; ") + "; "
 	}
 
-	// export only valid assignment names: dash aborts the whole command on "export a/b=..."
-	secrets := cmd.getSecrets()
-	for i, s := range secrets {
+	// export only valid assignment names: dash aborts the whole command on "export a/b=...",
+	// and a bare "a/b=..." runs as a command
+	var secrets []string
+	for _, s := range cmd.getSecrets() {
 		if k, _, _ := strings.Cut(s, "="); cmd.isShellName(k) {
-			secrets[i] = "export " + s
+			secrets = append(secrets, "export "+s)
 		}
 	}
 	if len(secrets) > 0 {
@@ -244,7 +245,12 @@ func (cmd *Cmd) scriptFile(inp string, register []string) (r io.Reader) {
 	}
 
 	envs := cmd.genEnv()
-	envs = append(envs, cmd.getSecrets()...)
+	for _, s := range cmd.getSecrets() {
+		// a key that is not a shell name can't be exported, and "export a/b=..." stops the script
+		if k, _, _ := strings.Cut(s, "="); cmd.isShellName(k) {
+			envs = append(envs, s)
+		}
+	}
 	// set environment variables for the script
 	if len(envs) > 0 {
 		for _, env := range envs {

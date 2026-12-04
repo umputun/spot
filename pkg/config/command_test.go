@@ -292,7 +292,18 @@ func TestCmd_scriptCommandExportsSecrets(t *testing.T) {
 	t.Run("key that is not a shell name is not exported", func(t *testing.T) {
 		cmd := &Cmd{Secrets: map[string]string{"deploy/sudo-password": "pw"}, Options: CmdOptions{Secrets: []string{"deploy/sudo-password"}}}
 		res := cmd.scriptCommand("echo ran")
-		assert.Equal(t, `/bin/sh -c 'deploy/sudo-password="pw"; echo ran'`, res)
+		assert.Equal(t, `/bin/sh -c 'echo ran'`, res)
+	})
+
+	t.Run("script file skips a key that is not a shell name", func(t *testing.T) {
+		cmd := &Cmd{Secrets: map[string]string{"deploy/sudo-password": "pw", "SPOT_SEC": "val1"},
+			Options: CmdOptions{Secrets: []string{"deploy/sudo-password", "SPOT_SEC"}}}
+		script, err := io.ReadAll(cmd.scriptFile("echo line 1\nprintenv SPOT_SEC", nil))
+		require.NoError(t, err)
+		assert.NotContains(t, string(script), "deploy/sudo-password")
+		out, err := exec.Command("/bin/sh", "-c", string(script)).Output()
+		require.NoError(t, err)
+		assert.Equal(t, "line 1\nval1\n", string(out))
 	})
 }
 
