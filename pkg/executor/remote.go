@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -94,7 +95,8 @@ func (ex *Remote) Upload(ctx context.Context, local, remote string, opts *UpDown
 		}
 
 		remoteFile := remote
-		if len(matches) > 1 { // if there are multiple files, treat remote as a directory
+		// with multiple files or a trailing slash, treat remote as a directory; sftpUpload also checks for an existing one
+		if len(matches) > 1 || strings.HasSuffix(remote, "/") {
 			remoteFile = filepath.Join(remote, filepath.Base(match))
 		}
 		if err := ctx.Err(); err != nil { // honor cancellation between files
@@ -549,6 +551,10 @@ func (ex *Remote) sftpUpload(ctx context.Context, req sftpReq) error {
 	log.Printf("[DEBUG] file mode for %s: %s", req.localFile, fmt.Sprintf("%04o", inpFi.Mode().Perm()))
 
 	remoteFi, err := sftpClient.Stat(req.remoteFile)
+	if err == nil && remoteFi.IsDir() { // copy into an existing directory, as cp does
+		req.remoteFile = filepath.Join(req.remoteFile, filepath.Base(req.localFile))
+		remoteFi, err = sftpClient.Stat(req.remoteFile)
+	}
 	if err == nil {
 		// if remote file exists, and has the same size, mod time and mode, skip upload. Force flag overrides this.
 		isSame := !req.force && remoteFi.Size() == inpFi.Size() &&

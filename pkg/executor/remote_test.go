@@ -169,6 +169,33 @@ func TestExecuter_UploadGlobAndDownload(t *testing.T) {
 	}
 }
 
+func TestExecuter_UploadOneGlobMatchIntoDir(t *testing.T) {
+	ctx := context.Background()
+	hostAndPort, teardown := startTestContainer(t)
+	defer teardown()
+
+	c, err := NewConnector("testdata/test_ssh_key", time.Second*10, MakeLogs(true, false, nil))
+	require.NoError(t, err)
+	sess, err := c.Connect(ctx, hostAndPort, "h1", "test")
+	require.NoError(t, err)
+	defer sess.Close()
+
+	// /tmp/one is an existing directory; the glob matches only data1.txt
+	err = sess.Upload(ctx, "testdata/data2.txt", "/tmp/one/data2.txt", &UpDownOpts{Mkdir: true})
+	require.NoError(t, err)
+	err = sess.Upload(ctx, "testdata/data1*.txt", "/tmp/one", nil)
+	require.NoError(t, err)
+
+	tmpFile := filepath.Join(t.TempDir(), "data1.txt")
+	err = sess.Download(ctx, "/tmp/one/data1.txt", tmpFile, nil)
+	require.NoError(t, err)
+	exp, err := os.ReadFile("testdata/data1.txt")
+	require.NoError(t, err)
+	act, err := os.ReadFile(tmpFile)
+	require.NoError(t, err)
+	assert.Equal(t, string(exp), string(act))
+}
+
 func TestExecuter_UploadGlobExcludeDirectory(t *testing.T) {
 	ctx := context.Background()
 	hostAndPort, teardown := startTestContainer(t)

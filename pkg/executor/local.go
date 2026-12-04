@@ -83,9 +83,9 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 	}
 
 	if mkdir {
-		// with multiple matches dst is treated as a directory, so create it; otherwise create its parent
+		// with multiple matches or a trailing slash dst is treated as a directory, so create it; otherwise create its parent
 		mkdirTarget := filepath.Dir(dst)
-		if len(matches) > 1 {
+		if len(matches) > 1 || strings.HasSuffix(dst, "/") {
 			mkdirTarget = dst
 		}
 		if err = os.MkdirAll(mkdirTarget, 0o750); err != nil {
@@ -113,7 +113,7 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 		}
 
 		destination := dst
-		if len(matches) > 1 {
+		if dstInfo, e := os.Stat(dst); len(matches) > 1 || strings.HasSuffix(dst, "/") || (e == nil && dstInfo.IsDir()) {
 			destination = filepath.Join(dst, filepath.Base(match))
 		}
 

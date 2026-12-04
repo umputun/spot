@@ -983,6 +983,33 @@ func TestLocal_UploadDirectorySource(t *testing.T) {
 	}
 }
 
+func TestLocal_UploadOneGlobMatchIntoDir(t *testing.T) {
+	srcDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "app.conf"), []byte("a"), 0o644))
+	l := &Local{}
+
+	t.Run("existing directory", func(t *testing.T) {
+		dst := t.TempDir()
+		err := l.Upload(context.Background(), filepath.Join(srcDir, "*.conf"), dst, nil)
+		require.NoError(t, err)
+		assert.FileExists(t, filepath.Join(dst, "app.conf"))
+	})
+
+	t.Run("trailing slash", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "new") + "/"
+		err := l.Upload(context.Background(), filepath.Join(srcDir, "*.conf"), dst, &UpDownOpts{Mkdir: true})
+		require.NoError(t, err)
+		assert.FileExists(t, filepath.Join(dst, "app.conf"))
+	})
+
+	t.Run("new file name is still a rename", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "renamed.conf")
+		err := l.Upload(context.Background(), filepath.Join(srcDir, "*.conf"), dst, nil)
+		require.NoError(t, err)
+		assert.FileExists(t, dst)
+	})
+}
+
 func TestLocal_UploadCanceledContext(t *testing.T) {
 	srcDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "a.txt"), []byte("a"), 0o644))
