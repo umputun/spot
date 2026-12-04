@@ -158,7 +158,7 @@ func (l *Local) Sync(ctx context.Context, src, dst string, opts *SyncOpts) ([]st
 	}
 
 	if opts != nil && opts.Delete {
-		if err := l.removeExtraDstFiles(ctx, src, dst); err != nil {
+		if err := l.removeExtraDstFiles(ctx, src, dst, excl); err != nil {
 			return nil, err
 		}
 	}
@@ -232,10 +232,10 @@ func (l *Local) syncSrcToDst(ctx context.Context, src, dst string, excl []string
 	return copiedFiles, nil
 }
 
-func (l *Local) removeExtraDstFiles(ctx context.Context, src, dst string) error {
+func (l *Local) removeExtraDstFiles(ctx context.Context, src, dst string, excl []string) error {
 	var pathsToDelete []string
 
-	err := filepath.Walk(dst, func(dstPath string, _ os.FileInfo, err error) error {
+	err := filepath.Walk(dst, func(dstPath string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -247,6 +247,21 @@ func (l *Local) removeExtraDstFiles(ctx context.Context, src, dst string) error 
 		relPath, err := filepath.Rel(dst, dstPath)
 		if err != nil {
 			return err
+		}
+		if relPath == "." {
+			return nil
+		}
+
+		// excluded paths are not synced, so they are kept on the destination like the remote sync does
+		if isExcluded(relPath, info.IsDir(), excl) {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		// a directory holding an excluded path is kept; its other content is still checked
+		if info.IsDir() && isExcludedSubPath(relPath, excl) {
+			return nil
 		}
 
 		srcPath := filepath.Join(src, relPath)

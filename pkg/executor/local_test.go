@@ -939,13 +939,45 @@ func TestLocal_syncSrcToDst_InvalidSrcPath(t *testing.T) {
 	assert.Error(t, err, "expected an error")
 }
 
+func TestLocal_SyncDeleteKeepsExcluded(t *testing.T) {
+	srcDir, dstDir := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "app.conf"), []byte("new"), 0o600))
+	require.NoError(t, os.MkdirAll(filepath.Join(dstDir, "data"), 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Join(dstDir, "logs", "keep"), 0o700))
+	for _, name := range []string{"data/users.db", ".env", "logs/keep/a.log", "logs/old.log", "stale.txt"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dstDir, name), []byte("x"), 0o600))
+	}
+
+	l := &Local{}
+	_, err := l.Sync(context.Background(), srcDir, dstDir,
+		&SyncOpts{Delete: true, Exclude: []string{"data/*", ".env", "logs/keep"}})
+	require.NoError(t, err)
+
+	for _, name := range []string{"app.conf", "data/users.db", ".env", "logs/keep/a.log"} {
+		assert.FileExists(t, filepath.Join(dstDir, name))
+	}
+	assert.NoFileExists(t, filepath.Join(dstDir, "logs", "old.log"))
+	assert.NoFileExists(t, filepath.Join(dstDir, "stale.txt"))
+
+	t.Run("dot pattern does not match the destination root", func(t *testing.T) {
+		srcDir, dstDir := t.TempDir(), t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dstDir, ".env"), []byte("x"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dstDir, "stale.txt"), []byte("x"), 0o600))
+
+		_, err := l.Sync(context.Background(), srcDir, dstDir, &SyncOpts{Delete: true, Exclude: []string{".*"}})
+		require.NoError(t, err)
+		assert.FileExists(t, filepath.Join(dstDir, ".env"))
+		assert.NoFileExists(t, filepath.Join(dstDir, "stale.txt"))
+	})
+}
+
 func TestLocal_removeExtraDstFiles_InvalidDstPath(t *testing.T) {
 	l := &Local{}
 	src := t.TempDir()
 
 	dst := "non_existent_path"
 
-	err := l.removeExtraDstFiles(context.Background(), src, dst)
+	err := l.removeExtraDstFiles(context.Background(), src, dst, nil)
 	assert.Error(t, err, "expected an error")
 }
 
