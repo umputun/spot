@@ -931,6 +931,58 @@ func TestLocal_UploadForcedOntoItself(t *testing.T) {
 	}
 }
 
+func TestLocal_UploadForcedOverwritesSameMetadata(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "a.conf"), filepath.Join(dir, "c.conf")
+	require.NoError(t, os.WriteFile(src, []byte("aaa"), 0o644))
+	require.NoError(t, os.WriteFile(dst, []byte("ccc"), 0o644))
+	srcInfo, err := os.Stat(src)
+	require.NoError(t, err)
+	require.NoError(t, os.Chtimes(dst, srcInfo.ModTime(), srcInfo.ModTime()))
+
+	l := &Local{}
+	require.NoError(t, l.Upload(context.Background(), src, dst, &UpDownOpts{Force: true}))
+
+	got, err := os.ReadFile(dst)
+	require.NoError(t, err)
+	assert.Equal(t, "aaa", string(got))
+}
+
+func TestLocal_UploadDirectorySource(t *testing.T) {
+	tbl := []struct {
+		name      string
+		dstExists bool
+		force     bool
+	}{
+		{name: "existing destination file", dstExists: true},
+		{name: "existing destination file, forced", dstExists: true, force: true},
+		{name: "no destination file"},
+	}
+
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			src := filepath.Join(t.TempDir(), "defaults")
+			require.NoError(t, os.Mkdir(src, 0o755))
+			dst := filepath.Join(t.TempDir(), "defaults")
+			if tt.dstExists {
+				require.NoError(t, os.WriteFile(dst, []byte("keep me"), 0o644))
+			}
+
+			l := &Local{}
+			err := l.Upload(context.Background(), src, dst, &UpDownOpts{Force: tt.force})
+			require.ErrorContains(t, err, "is a directory")
+
+			got, err := os.ReadFile(dst)
+			if !tt.dstExists {
+				assert.True(t, os.IsNotExist(err), "no destination file should be created")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "keep me", string(got))
+		})
+	}
+}
+
 func TestLocal_UploadCanceledContext(t *testing.T) {
 	srcDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "a.txt"), []byte("a"), 0o644))

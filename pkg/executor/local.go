@@ -138,6 +138,10 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 			log.Printf("[DEBUG] skip copying %s to %s, same file", match, destination)
 			continue
 		}
+		// copyFile would truncate the destination before reading the directory fails
+		if srcInfo.IsDir() {
+			return fmt.Errorf("can't copy local file from %s to %s: source is a directory", match, destination)
+		}
 
 		if err = l.copyFile(match, destination); err != nil {
 			return fmt.Errorf("can't copy local file from %s to %s: %w", match, dst, err)
