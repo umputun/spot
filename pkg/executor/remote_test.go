@@ -169,6 +169,76 @@ func TestExecuter_UploadGlobAndDownload(t *testing.T) {
 	}
 }
 
+func TestExecuter_UploadOneGlobMatchIntoDir(t *testing.T) {
+	ctx := context.Background()
+	hostAndPort, teardown := startTestContainer(t)
+	defer teardown()
+
+	c, err := NewConnector("testdata/test_ssh_key", time.Second*10, MakeLogs(true, false, nil))
+	require.NoError(t, err)
+	sess, err := c.Connect(ctx, hostAndPort, "h1", "test")
+	require.NoError(t, err)
+	defer sess.Close()
+
+	t.Run("existing directory", func(t *testing.T) {
+		err := sess.Upload(ctx, "testdata/data2.txt", "/tmp/one/data2.txt", &UpDownOpts{Mkdir: true})
+		require.NoError(t, err)
+		err = sess.Upload(ctx, "testdata/data1*.txt", "/tmp/one", &UpDownOpts{IntoDir: true})
+		require.NoError(t, err)
+		assertRemoteFile(ctx, t, sess, "/tmp/one/data1.txt", "testdata/data1.txt")
+	})
+
+	t.Run("chmod+x on an existing identical file", func(t *testing.T) {
+		err := sess.Upload(ctx, "testdata/data1.txt", "/tmp/x/data1.txt", &UpDownOpts{Mkdir: true})
+		require.NoError(t, err)
+		err = sess.Upload(ctx, "testdata/data1*.txt", "/tmp/x", &UpDownOpts{IntoDir: true, ChmodX: true})
+		require.NoError(t, err)
+		out, err := sess.Run(ctx, "stat -c '%A' /tmp/x/data1.txt", nil)
+		require.NoError(t, err)
+		require.Len(t, out, 1)
+		assert.Regexp(t, "^-rwx", out[0])
+	})
+
+	t.Run("trailing slash", func(t *testing.T) {
+		err := sess.Upload(ctx, "testdata/data1*.txt", "/tmp/new/", &UpDownOpts{Mkdir: true})
+		require.NoError(t, err)
+		assertRemoteFile(ctx, t, sess, "/tmp/new/data1.txt", "testdata/data1.txt")
+	})
+
+	t.Run("several matches do not go into a directory named like one of them", func(t *testing.T) {
+		_, err := sess.Run(ctx, "mkdir -p /tmp/multi/data1.txt", nil)
+		require.NoError(t, err)
+		err = sess.Upload(ctx, "testdata/data*.txt", "/tmp/multi", &UpDownOpts{IntoDir: true})
+		require.Error(t, err)
+		out, err := sess.Run(ctx, "ls -A /tmp/multi/data1.txt", nil)
+		require.NoError(t, err)
+		assert.Empty(t, out)
+	})
+
+	t.Run("sync does not write a file into a directory of the same name", func(t *testing.T) {
+		src := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(src, "x"), []byte("file"), 0o644))
+		_, err := sess.Run(ctx, "mkdir -p /tmp/collide/x", nil)
+		require.NoError(t, err)
+		_, err = sess.Sync(ctx, src, "/tmp/collide", &SyncOpts{})
+		require.Error(t, err)
+		out, err := sess.Run(ctx, "ls -A /tmp/collide/x", nil)
+		require.NoError(t, err)
+		assert.Empty(t, out)
+	})
+}
+
+func assertRemoteFile(ctx context.Context, t *testing.T, sess *Remote, remote, local string) {
+	t.Helper()
+	tmpFile := filepath.Join(t.TempDir(), filepath.Base(remote))
+	require.NoError(t, sess.Download(ctx, remote, tmpFile, nil))
+	exp, err := os.ReadFile(local)
+	require.NoError(t, err)
+	act, err := os.ReadFile(tmpFile)
+	require.NoError(t, err)
+	assert.Equal(t, string(exp), string(act))
+}
+
 func TestExecuter_UploadGlobExcludeDirectory(t *testing.T) {
 	ctx := context.Background()
 	hostAndPort, teardown := startTestContainer(t)

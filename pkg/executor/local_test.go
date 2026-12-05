@@ -983,6 +983,40 @@ func TestLocal_UploadDirectorySource(t *testing.T) {
 	}
 }
 
+func TestLocal_UploadOneGlobMatchIntoDir(t *testing.T) {
+	srcDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "app.conf"), []byte("a"), 0o644))
+	l := &Local{}
+
+	t.Run("existing directory", func(t *testing.T) {
+		dst := t.TempDir()
+		err := l.Upload(context.Background(), filepath.Join(srcDir, "*.conf"), dst, &UpDownOpts{IntoDir: true})
+		require.NoError(t, err)
+		assert.FileExists(t, filepath.Join(dst, "app.conf"))
+	})
+
+	t.Run("existing directory without IntoDir is not entered", func(t *testing.T) {
+		dst := t.TempDir()
+		err := l.Upload(context.Background(), filepath.Join(srcDir, "*.conf"), dst, nil)
+		require.Error(t, err)
+		assert.NoFileExists(t, filepath.Join(dst, "app.conf"))
+	})
+
+	t.Run("trailing slash", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "new") + "/"
+		err := l.Upload(context.Background(), filepath.Join(srcDir, "*.conf"), dst, &UpDownOpts{Mkdir: true})
+		require.NoError(t, err)
+		assert.FileExists(t, filepath.Join(dst, "app.conf"))
+	})
+
+	t.Run("new file name is still a rename", func(t *testing.T) {
+		dst := filepath.Join(t.TempDir(), "renamed.conf")
+		err := l.Upload(context.Background(), filepath.Join(srcDir, "*.conf"), dst, nil)
+		require.NoError(t, err)
+		assert.FileExists(t, dst)
+	})
+}
+
 func TestLocal_UploadCanceledContext(t *testing.T) {
 	srcDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "a.txt"), []byte("a"), 0o644))
@@ -1089,6 +1123,43 @@ func TestUpload_SpecialCharacterInPath(t *testing.T) {
 	assert.Empty(t, string(dstContent), "uploaded content should match source content")
 }
 
+func TestLocal_UploadChmodX(t *testing.T) {
+	l := &Local{}
+	isExec := func(t *testing.T, name string) {
+		t.Helper()
+		fi, err := os.Stat(name)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o755), fi.Mode().Perm())
+	}
+	newSrc := func(t *testing.T) string {
+		src := filepath.Join(t.TempDir(), "run.sh")
+		require.NoError(t, os.WriteFile(src, []byte("echo"), 0o644))
+		return src
+	}
+
+	t.Run("new file", func(t *testing.T) {
+		src, dst := newSrc(t), filepath.Join(t.TempDir(), "run.sh")
+		require.NoError(t, l.Upload(context.Background(), src, dst, &UpDownOpts{ChmodX: true}))
+		isExec(t, dst)
+	})
+
+	t.Run("existing file with the same size, time and mode", func(t *testing.T) {
+		src, dst := newSrc(t), filepath.Join(t.TempDir(), "run.sh")
+		require.NoError(t, l.Upload(context.Background(), src, dst, nil))
+		srcInfo, err := os.Stat(src)
+		require.NoError(t, err)
+		require.NoError(t, os.Chtimes(dst, srcInfo.ModTime(), srcInfo.ModTime()))
+		require.NoError(t, l.Upload(context.Background(), src, dst, &UpDownOpts{ChmodX: true}))
+		isExec(t, dst)
+	})
+
+	t.Run("source onto itself", func(t *testing.T) {
+		src := newSrc(t)
+		require.NoError(t, l.Upload(context.Background(), src, src, &UpDownOpts{ChmodX: true, Force: true}))
+		isExec(t, src)
+	})
+}
+
 func TestLocal_copyFile(t *testing.T) {
 	l := &Local{}
 
@@ -1104,7 +1175,7 @@ func TestLocal_copyFile(t *testing.T) {
 		require.NoError(t, err, "creating a source file should not return an error")
 
 		// call copyFile
-		err = l.copyFile(src, dst)
+		err = l.copyFile(src, dst, 0o644)
 		require.NoError(t, err, "copying an existing source file should not return an error")
 
 		// check if the destination file was created and has the correct content
@@ -1130,7 +1201,7 @@ func TestLocal_copyFile(t *testing.T) {
 		dst := filepath.Join(tmpDir, "destination_file.txt")
 
 		// call copyFile
-		err := l.copyFile(src, dst)
+		err := l.copyFile(src, dst, 0o644)
 		assert.ErrorContains(t, err, "nonexistent_file.txt: no such file or directory",
 			"copying a nonexistent source file should return an error")
 	})
@@ -1146,7 +1217,7 @@ func TestLocal_copyFile(t *testing.T) {
 		err := os.WriteFile(src, []byte("content"), 0o644)
 		require.NoError(t, err, "creating a source file should not return an error")
 
-		err = l.copyFile(src, dst)
+		err = l.copyFile(src, dst, 0o644)
 		assert.ErrorContains(t, err, "destination_file.txt: no such file or directory",
 			"creating a destination file in a nonexistent directory should return an error")
 	})
@@ -1163,7 +1234,7 @@ func TestLocal_copyFile(t *testing.T) {
 		require.NoError(t, err, "creating a source file should not return an error")
 
 		// call copyFile
-		err = l.copyFile(src, dst)
+		err = l.copyFile(src, dst, 0o644)
 		require.NoError(t, err, "copying an existing source file should not return an error")
 
 		// remove write permission from the destination file
@@ -1171,7 +1242,7 @@ func TestLocal_copyFile(t *testing.T) {
 		require.NoError(t, err, "changing permissions of the destination file should not return an error")
 
 		// call copyFile again
-		err = l.copyFile(src, dst)
+		err = l.copyFile(src, dst, 0o644)
 		assert.ErrorContains(t, err, "destination_file.txt: permission denied",
 			"copying to a read-only destination file should return an error")
 	})

@@ -35,6 +35,8 @@ type UpDownOpts struct {
 	Mkdir   bool     // create remote directory if it does not exist
 	Force   bool     // overwrite existing files on remote
 	Exclude []string // exclude files matching the given patterns
+	IntoDir bool     // a single source file uploaded onto an existing directory goes inside it, as cp does
+	ChmodX  bool     // add +x to the mode of every uploaded file
 }
 
 // SyncOpts is a struct for sync options.

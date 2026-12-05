@@ -415,7 +415,7 @@ Read more about YAML multiline string formatting on [yaml-multiline.info](https:
 
 #### `copy`
 
-Copies files between the local machine and remote host(s). The optional `direction` field controls the transfer direction: `push` (default) uploads files from local to remote, while `pull` downloads files from remote to local. When `direction` is not specified, it defaults to `push` for backward compatibility. If `mkdir` is set to `true` the command will create the destination directory if it doesn't exist, the same as `mkdir -p` in bash. The command also supports glob patterns in `src` field.
+Copies files between the local machine and remote host(s). The optional `direction` field controls the transfer direction: `push` (default) uploads files from local to remote, while `pull` downloads files from remote to local. When `direction` is not specified, it defaults to `push` for backward compatibility. If `mkdir` is set to `true` the command will create the destination directory if it doesn't exist, the same as `mkdir -p` in bash. The command also supports glob patterns in `src` field. For push without sudo, `dst` is a directory when it ends with `/`, is an existing directory, or `src` matches several files; otherwise the single file is written as `dst`.
 
 Copy command performs a quick check to see if the file already exists on the destination with the same size and modification time,
 and skips the copy if it does. This option can be disabled by setting `force: true` flag. Another option is `exclude` which allows to specify a list of files to exclude to be copied. 
