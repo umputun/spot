@@ -254,6 +254,15 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 	resp.details = fmt.Sprintf(" {copy: %s -> %s, sudo: true}", src, dst)
 	// not using filepath.Join because we want to keep the linux slash, see https://github.com/umputun/spot/issues/144
 	tmpDest := tmpRemoteDir + "/" + filepath.Base(dst)
+	mvSrc := tmpDest
+	isGlob := strings.ContainsAny(src, "*?[") // the same patterns Upload expands with filepath.Glob
+	if matches, e := filepath.Glob(src); isGlob && e == nil && len(matches) == 1 {
+		// upload writes a single match as a plain file, so mv gets it under its own name, like cp would.
+		// the name comes from the local disk, so it is quoted before the remote shell reads it
+		tmpDest = tmpRemoteDir + "/" + filepath.Base(matches[0])
+		mvSrc = "'" + singleQuoted(tmpDest) + "'"
+		isGlob = false
+	}
 
 	// upload to a temporary directory with mkdir
 	err = ec.exec.Upload(ctx, src, tmpDest, &executor.UpDownOpts{Mkdir: true, Force: true, Exclude: ec.cmd.Copy.Exclude})
@@ -267,9 +276,13 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 		}
 	}()
 
-	mvCmd := fmt.Sprintf("mv -f %s %s", tmpDest, dst) // move a single file
-	if strings.Contains(src, "*") && !strings.HasSuffix(tmpDest, "/") {
-		mvCmd = fmt.Sprintf("mkdir -p %s\nmv -f %s/* %s", dst, tmpDest, dst) // move multiple files, if wildcard is used
+	mvCmd := fmt.Sprintf("mv -f %s %s", mvSrc, dst) // move a single file
+	if isGlob && !strings.HasSuffix(tmpDest, "/") {
+		// a shell * would skip the dotfiles the glob matched, so find passes every staged file; sh -c puts dst
+		// last without relying on GNU mv -t. busybox find reports only the last -exec + batch, so rmdir is
+		// what fails the copy when any file was left unmoved
+		mvCmd = fmt.Sprintf("mkdir -p %s\nfind '%s' -mindepth 1 -maxdepth 1 -exec sh -c 'mv -f -- \"$@\" \"$0\"' %s '{}' +\nrmdir '%s'",
+			dst, singleQuoted(tmpDest), dst, singleQuoted(tmpDest))
 	}
 	if ec.cmd.Copy.Mkdir {
 		mvCmd = fmt.Sprintf("mkdir -p %s\n%s", filepath.Dir(dst), mvCmd) // create directory before moving

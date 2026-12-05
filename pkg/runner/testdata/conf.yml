@@ -123,6 +123,18 @@ tasks:
           - {path: "/tmp/deleteme.2"}
         options: {no_auto: true}
 
+      - name: root only copy single glob match into dir
+        copy: {src: testdata/conf-b*.yml, dst: /srv/single-glob/, mkdir: true}
+        options: {no_auto: true, sudo: true}
+
+      - name: root only copy single glob match as new name
+        copy: {src: testdata/conf-b*.yml, dst: /srv/renamed.yml, mkdir: true}
+        options: {no_auto: true, sudo: true}
+
+      - name: root only check single glob match copies
+        script: test -f /srv/single-glob/conf-bcrypt.yml && test -f /srv/renamed.yml && echo single-glob-copies-ok
+        options: {no_auto: true, sudo: true}
+
   - name: failed_task
     commands:
       - name: good command

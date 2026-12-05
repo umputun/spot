@@ -557,9 +557,10 @@ func TestProcess_RunWithSudo(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, res.Commands)
 		assert.Equal(t, 1, res.Hosts)
-		// check for "sudo mv -f /tmp/.spot-3004145016712714752/srv/* /srv", ignore the random tmp dir suffix
-		assert.Contains(t, outWriter.String(), " > sudo mv -f /tmp/.spot-", "files were copied to /srv")
-		assert.Contains(t, outWriter.String(), "/srv/* /srv", "files were copied to /srv")
+		assert.Contains(t, outWriter.String(), " > sudo find '/tmp/.spot-", "files were copied to /srv")
+		assert.Contains(t, outWriter.String(), `/srv' -mindepth 1 -maxdepth 1 -exec sh -c 'mv -f -- "$@" "$0"' /srv '{}' +`,
+			"files were copied to /srv")
+		assert.Contains(t, outWriter.String(), " > sudo rmdir '/tmp/.spot-", "an unmoved file fails the copy")
 		assert.Contains(t, outWriter.String(), "deleted recursively /tmp/.spot-", "tmp dir was removed")
 
 		p.Only = []string{"root only ls /srv"}
@@ -571,6 +572,28 @@ func TestProcess_RunWithSudo(t *testing.T) {
 		_, err = p.Run(ctx, "task1", testingHostAndPort)
 		require.NoError(t, err)
 		assert.Contains(t, outWriter.String(), " File: /srv/conf.yml", "file was copied to /srv")
+	})
+
+	t.Run("copy single glob match with sudo", func(t *testing.T) {
+		p := Process{
+			Concurrency: 1,
+			Connector:   connector,
+			Playbook:    conf,
+			Logs:        logs,
+			Only:        []string{"root only copy single glob match into dir", "root only copy single glob match as new name"},
+		}
+
+		outWriter := &bytes.Buffer{}
+		log.SetOutput(io.MultiWriter(outWriter, os.Stderr))
+
+		res, err := p.Run(ctx, "task1", testingHostAndPort)
+		require.NoError(t, err)
+		assert.Equal(t, 2, res.Commands)
+
+		p.Only = []string{"root only check single glob match copies"}
+		_, err = p.Run(ctx, "task1", testingHostAndPort)
+		require.NoError(t, err)
+		assert.Contains(t, outWriter.String(), "single-glob-copies-ok")
 	})
 }
 

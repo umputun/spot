@@ -538,6 +538,59 @@ func Test_execCmd(t *testing.T) {
 		t.Log(resp.details)
 	})
 
+	t.Run("copy glob with sudo", func(t *testing.T) {
+		defer sess.Run(ctx, "sudo rm -rf /srv/sg-1 /srv/sg-2 /srv/sg-3 /srv/sg-4 /srv/sg-5 /srv/sg-6 /srv/sg-7 /srv/sg-8 spot-pwned", nil)
+		tbl := []struct {
+			name, pattern, dst, prep, listDir, wantErr string
+			files, want                                []string
+		}{
+			{name: "single star match with shell characters into existing dir", pattern: "*.txt", dst: "/srv/sg-1",
+				prep: "sudo mkdir -p /srv/sg-1", listDir: "/srv/sg-1", files: []string{"it's a b;$(touch spot-pwned).txt"},
+				want: []string{"it's a b;$(touch spot-pwned).txt"}},
+			{name: "single star match with command substitution into existing dir", pattern: "*.txt", dst: "/srv/sg-5",
+				prep: "sudo mkdir -p /srv/sg-5", listDir: "/srv/sg-5", files: []string{"a b;$(touch spot-pwned).txt"},
+				want: []string{"a b;$(touch spot-pwned).txt"}},
+			{name: "single question match into existing dir", pattern: "app?.yml", dst: "/srv/sg-2", prep: "sudo mkdir -p /srv/sg-2",
+				listDir: "/srv/sg-2", files: []string{"app1.yml"}, want: []string{"app1.yml"}},
+			{name: "multiple question matches into existing dir", pattern: "app?.yml", dst: "/srv/sg-3", prep: "sudo mkdir -p /srv/sg-3",
+				listDir: "/srv/sg-3", files: []string{"app1.yml", "app2.yml"}, want: []string{"app1.yml", "app2.yml"}},
+			{name: "single bracket match as new name", pattern: "app[12].yml", dst: "/srv/sg-4/new.yml", prep: "sudo mkdir -p /srv/sg-4",
+				listDir: "/srv/sg-4", files: []string{"app1.yml"}, want: []string{"new.yml"}},
+			{name: "multiple star matches with a dotfile into new dir", pattern: "*env", dst: "/srv/sg-6/new", prep: "sudo mkdir -p /srv/sg-6",
+				listDir: "/srv/sg-6/new", files: []string{".env", "xenv"}, want: []string{".env", "xenv"}},
+			{name: "multiple question matches with a dotfile into new dir", pattern: "?env", dst: "/srv/sg-7/new", prep: "sudo mkdir -p /srv/sg-7",
+				listDir: "/srv/sg-7/new", files: []string{".env", "xenv"}, want: []string{".env", "xenv"}},
+			{name: "multiple matches with a failed move", pattern: "*.yml", dst: "/srv/sg-8", prep: "sudo mkdir -p /srv/sg-8/a.yml/keep",
+				files: []string{"a.yml", "b.yml"}, wantErr: "can't move file"},
+		}
+		for _, tt := range tbl {
+			t.Run(tt.name, func(t *testing.T) {
+				dir := t.TempDir()
+				for _, f := range tt.files {
+					require.NoError(t, os.WriteFile(filepath.Join(dir, f), []byte("content of "+f), 0o600))
+				}
+				_, err := sess.Run(ctx, tt.prep, nil)
+				require.NoError(t, err)
+
+				ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{
+					Copy:    config.CopyInternal{Source: filepath.Join(dir, tt.pattern), Dest: tt.dst, Direction: "push"},
+					Options: config.CmdOptions{Sudo: true}}}
+				_, err = ec.Copy(ctx)
+				if tt.wantErr != "" {
+					require.ErrorContains(t, err, tt.wantErr)
+					return
+				}
+				require.NoError(t, err)
+
+				out, err := sess.Run(ctx, "sudo ls -1A "+tt.listDir, nil)
+				require.NoError(t, err)
+				assert.ElementsMatch(t, tt.want, out)
+			})
+		}
+		_, err := sess.Run(ctx, "test ! -e spot-pwned", nil)
+		assert.NoError(t, err, "a matched file name must not run as a command")
+	})
+
 	t.Run("wait done with sudo", func(t *testing.T) {
 		time.AfterFunc(time.Second, func() {
 			_, _ = sess.Run(ctx, "sudo touch /srv/wait.done", nil)
