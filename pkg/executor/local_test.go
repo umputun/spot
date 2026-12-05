@@ -968,6 +968,21 @@ func TestLocal_UploadMkdirKeepsDotDotAfterSymlink(t *testing.T) {
 	}
 }
 
+func TestLocal_UploadRejectsEmptyDst(t *testing.T) {
+	for _, mkdir := range []bool{false, true} {
+		t.Run(fmt.Sprintf("mkdir=%v", mkdir), func(t *testing.T) {
+			srcDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(srcDir, "spot-empty-dst-1.txt"), []byte("one"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(srcDir, "spot-empty-dst-2.txt"), []byte("two"), 0o644))
+
+			l := &Local{}
+			err := l.Upload(context.Background(), filepath.Join(srcDir, "spot-empty-dst-*.txt"), "", &UpDownOpts{Mkdir: mkdir})
+			require.ErrorContains(t, err, "empty destination")
+			assert.NoFileExists(t, "/spot-empty-dst-1.txt")
+		})
+	}
+}
+
 func TestLocal_UploadForcedOntoItselfNotOwned(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root can chmod any file")

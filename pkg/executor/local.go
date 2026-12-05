@@ -63,6 +63,10 @@ func (l *Local) Run(ctx context.Context, cmd string, opts *RunOpts) (out []strin
 
 // Upload just copy file from one place to another
 func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (err error) {
+	// an empty dst would put several matches at the filesystem root, since they are joined as dst + "/" + name
+	if dst == "" {
+		return fmt.Errorf("can't copy %s: empty destination", src)
+	}
 
 	// check if the local parameter contains a glob pattern
 	matches, err := filepath.Glob(src)
@@ -94,7 +98,7 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 
 	mkdirTarget := ""
 	// cut by string: filepath.Dir resolves ".." lexically, the filesystem after following symlinks
-	if i := strings.LastIndex(dst, "/"); i > 0 {
+	if i := strings.LastIndexAny(dst, "/"+string(filepath.Separator)); i > 0 {
 		mkdirTarget = dst[:i]
 	}
 	if dstIsDir {
