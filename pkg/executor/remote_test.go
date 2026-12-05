@@ -180,12 +180,24 @@ func TestExecuter_UploadOneGlobMatchIntoDir(t *testing.T) {
 	require.NoError(t, err)
 	defer sess.Close()
 
-	// /tmp/one is an existing directory; the glob matches only data1.txt
-	err = sess.Upload(ctx, "testdata/data2.txt", "/tmp/one/data2.txt", &UpDownOpts{Mkdir: true})
-	require.NoError(t, err)
-	err = sess.Upload(ctx, "testdata/data1*.txt", "/tmp/one", &UpDownOpts{IntoDir: true})
-	require.NoError(t, err)
-	assertRemoteFile(ctx, t, sess, "/tmp/one/data1.txt", "testdata/data1.txt")
+	t.Run("existing directory", func(t *testing.T) {
+		err := sess.Upload(ctx, "testdata/data2.txt", "/tmp/one/data2.txt", &UpDownOpts{Mkdir: true})
+		require.NoError(t, err)
+		err = sess.Upload(ctx, "testdata/data1*.txt", "/tmp/one", &UpDownOpts{IntoDir: true})
+		require.NoError(t, err)
+		assertRemoteFile(ctx, t, sess, "/tmp/one/data1.txt", "testdata/data1.txt")
+	})
+
+	t.Run("chmod+x on an existing identical file", func(t *testing.T) {
+		err := sess.Upload(ctx, "testdata/data1.txt", "/tmp/x/data1.txt", &UpDownOpts{Mkdir: true})
+		require.NoError(t, err)
+		err = sess.Upload(ctx, "testdata/data1*.txt", "/tmp/x", &UpDownOpts{IntoDir: true, ChmodX: true})
+		require.NoError(t, err)
+		out, err := sess.Run(ctx, "stat -c '%A' /tmp/x/data1.txt", nil)
+		require.NoError(t, err)
+		require.Len(t, out, 1)
+		assert.Regexp(t, "^-rwx", out[0])
+	})
 
 	t.Run("trailing slash", func(t *testing.T) {
 		err := sess.Upload(ctx, "testdata/data1*.txt", "/tmp/new/", &UpDownOpts{Mkdir: true})
