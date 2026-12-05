@@ -1,7 +1,9 @@
 package testport
 
 import (
+	"fmt"
 	"net"
+	"strconv"
 	"testing"
 
 	"github.com/moby/moby/api/types/container"
@@ -19,6 +21,10 @@ func TestBind(t *testing.T) {
 		require.Len(t, hc.PortBindings[sshPort], 1)
 		hostPort := hc.PortBindings[sshPort][0].HostPort
 		assert.NotEqual(t, "0", hostPort)
+		port, err := strconv.Atoi(hostPort)
+		require.NoError(t, err)
+		assert.GreaterOrEqual(t, port, 20000)
+		assert.LessOrEqual(t, port, 32767)
 		ln, err := net.Listen("tcp", ":"+hostPort)
 		require.NoError(t, err)
 		require.NoError(t, ln.Close())
@@ -43,5 +49,36 @@ func TestBind(t *testing.T) {
 		Bind(t, "2222/tcp")(&hc)
 		assert.Equal(t, other, hc.PortBindings[otherPort])
 		assert.Len(t, hc.PortBindings[sshPort], 1)
+	})
+}
+
+func TestFreePort(t *testing.T) {
+	t.Run("fails when every pick is taken", func(t *testing.T) {
+		held, err := net.Listen("tcp", ":0")
+		require.NoError(t, err)
+		defer held.Close()
+		port := held.Addr().(*net.TCPAddr).Port
+		_, err = freePort(port, port, 3)
+		require.EqualError(t, err, fmt.Sprintf("no free port in %d-%d after 3 attempts", port, port))
+	})
+
+	t.Run("retries past a taken port", func(t *testing.T) {
+		var free int
+		var held net.Listener
+		for range 20 {
+			port, err := freePort(20000, 32766, 20)
+			require.NoError(t, err)
+			if held, err = net.Listen("tcp", ":"+strconv.Itoa(port+1)); err == nil {
+				free = port
+				break
+			}
+		}
+		require.NotNil(t, held)
+		defer held.Close()
+		for range 32 {
+			port, err := freePort(free, free+1, 64)
+			require.NoError(t, err)
+			require.Equal(t, free, port)
+		}
 	})
 }
