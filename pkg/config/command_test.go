@@ -305,6 +305,20 @@ func TestCmd_scriptCommandExportsSecrets(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "line 1\nval1\n", string(out))
 	})
+
+	t.Run("key with an equals sign is not exported", func(t *testing.T) {
+		cmd := &Cmd{Environment: map[string]string{"TOKEN": "expected"}, Secrets: map[string]string{"TOKEN=prod": "secret"},
+			Options: CmdOptions{Secrets: []string{"TOKEN=prod"}}}
+		out, err := exec.Command("/bin/sh", "-c", cmd.scriptCommand("printenv TOKEN")).Output()
+		require.NoError(t, err)
+		assert.Equal(t, "expected\n", string(out))
+
+		script, err := io.ReadAll(cmd.scriptFile("echo line 1\nprintenv TOKEN", nil))
+		require.NoError(t, err)
+		out, err = exec.Command("/bin/sh", "-c", string(script)).Output()
+		require.NoError(t, err)
+		assert.Equal(t, "line 1\nexpected\n", string(out))
+	})
 }
 
 func TestCmd_isShellName(t *testing.T) {
