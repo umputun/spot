@@ -167,13 +167,9 @@ func (cmd *Cmd) scriptCommand(inp string) string {
 		res += strings.Join(envs, "; ") + "; "
 	}
 
-	// export only valid assignment names: dash aborts the whole command on "export a/b=...",
-	// and a bare "a/b=..." runs as a command
-	var secrets []string
-	for _, s := range cmd.getSecrets() {
-		if k, _, _ := strings.Cut(s, "="); cmd.isShellName(k) {
-			secrets = append(secrets, "export "+s)
-		}
+	secrets := cmd.getSecrets()
+	for i, s := range secrets {
+		secrets[i] = "export " + s
 	}
 	if len(secrets) > 0 {
 		res += strings.Join(secrets, "; ") + "; "
@@ -245,12 +241,7 @@ func (cmd *Cmd) scriptFile(inp string, register []string) (r io.Reader) {
 	}
 
 	envs := cmd.genEnv()
-	for _, s := range cmd.getSecrets() {
-		// a key that is not a shell name can't be exported, and "export a/b=..." stops the script
-		if k, _, _ := strings.Cut(s, "="); cmd.isShellName(k) {
-			envs = append(envs, s)
-		}
-	}
+	envs = append(envs, cmd.getSecrets()...)
 	// set environment variables for the script
 	if len(envs) > 0 {
 		for _, env := range envs {
@@ -356,10 +347,16 @@ func (cmd *Cmd) genEnv() []string {
 // a backtick closes the quote and is escaped outside it, since fish keeps a \` inside double quotes literally
 var secretQuoter = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\"\\`\"")
 
-// getSecrets returns a sorted list of secrets keys from the secrets slice (part of the command)
+// getSecrets returns a sorted list of secrets keys from the secrets slice (part of the command).
+// a key that is not a shell name is left out: "export a/b=..." stops a script, a bare "a/b=..."
+// runs as a command, and a key such as "TOKEN=prod" would export TOKEN.
+// sudo reads such keys from cmd.Secrets directly.
 func (cmd *Cmd) getSecrets() []string {
 	secrets := []string{}
 	for _, k := range cmd.Options.Secrets {
+		if !cmd.isShellName(k) {
+			continue
+		}
 		if v := cmd.Secrets[k]; v != "" {
 			secrets = append(secrets, k+`="`+secretQuoter.Replace(v)+`"`)
 		}
