@@ -255,7 +255,7 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 	mvSrc := tmpDest
 	isGlob := strings.ContainsAny(src, "*?[") // the same patterns Upload expands with filepath.Glob
 	name := filepath.Base(src)
-	if matches, e := filepath.Glob(src); isGlob && e == nil && len(matches) == 1 {
+	if matches, e := filepath.Glob(src); e == nil && len(matches) == 1 { // glob also resolves a "\" escape on unix
 		name = filepath.Base(matches[0])
 		isGlob = false
 	}

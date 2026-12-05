@@ -13,8 +13,7 @@ skipped, and by the code an inverted `cond` runs the command it should skip.
 
 A playbook `ssh_temp` is checked on load, so only `--temp` and `SPOT_TEMP` reach this. They have no such check
 because they also apply to local commands, where Windows paths work. `Wait` and `checkCondition` wrap
-the command in another `-c %q`, and the sudo arm of `copyPush` builds `mv -f <tmp> <dst>` unquoted, so
-all of them need the change together. The path sits inside a `-c` string, so it needs quoting for the
+the command in another `-c %q`, so all three need the change together. The path sits inside a `-c` string, so it needs quoting for the
 inner shell as well, and both have to hold in fish. Quoting does not help `~` and `$HOME`, SFTP does not
 expand them.
 

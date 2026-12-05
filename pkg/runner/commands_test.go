@@ -1732,6 +1732,21 @@ func Test_execCmdWithTmp(t *testing.T) {
 		}
 	})
 
+	t.Run("copy a backslash-escaped single file with sudo into a directory", func(t *testing.T) {
+		srcDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, "my report.txt"), []byte("report"), 0o644))
+		_, err := sess.Run(ctx, "mkdir -p /tmp/sudo-esc", nil)
+		require.NoError(t, err)
+		ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{
+			Options: config.CmdOptions{Sudo: true},
+			Copy:    config.CopyInternal{Source: srcDir + `/my\ report.txt`, Dest: "/tmp/sudo-esc"}}}
+		_, err = ec.Copy(ctx)
+		require.NoError(t, err)
+		out, err := sess.Run(ctx, "find /tmp/sudo-esc -type f", nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"/tmp/sudo-esc/my report.txt"}, out)
+	})
+
 	t.Run("copy a single file with sudo and chmod+x", func(t *testing.T) {
 		wr := bytes.NewBuffer(nil)
 		log.SetOutput(io.MultiWriter(wr, os.Stdout))
