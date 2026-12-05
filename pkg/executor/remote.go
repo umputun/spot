@@ -579,8 +579,9 @@ func (ex *Remote) sftpUpload(ctx context.Context, req sftpReq) error {
 		return fmt.Errorf("failed to copy file %q: %w", req.remoteFile, err)
 	}
 
-	if req.mkdir {
-		rdir := filepath.Dir(req.remoteFile)
+	// cut by string: filepath.Dir resolves ".." lexically, the server resolves it after following symlinks
+	if i := strings.LastIndex(req.remoteFile, "/"); req.mkdir && i > 0 {
+		rdir := req.remoteFile[:i]
 		if e := sftpClient.MkdirAll(rdir); e != nil {
 			return fmt.Errorf("failed to create remote directory %q: %v", rdir, e)
 		}
