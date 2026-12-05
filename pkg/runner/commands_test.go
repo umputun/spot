@@ -1734,6 +1734,8 @@ func Test_execCmdWithTmp(t *testing.T) {
 		multi := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(multi, "a.sh"), []byte("a"), 0o644))
 		require.NoError(t, os.WriteFile(filepath.Join(multi, ".b.sh"), []byte("b"), 0o644))
+		quoted := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(quoted, "it's a b.sh"), []byte("q"), 0o644))
 
 		tbl := []struct {
 			name, src, dst string
@@ -1741,6 +1743,8 @@ func Test_execCmdWithTmp(t *testing.T) {
 		}{
 			{name: "single glob match", src: filepath.Join(src, "*.sh"), dst: "/tmp/sudo-chmodx-one", files: []string{"one.sh"}},
 			{name: "several glob matches", src: filepath.Join(multi, "*.sh"), dst: "/tmp/sudo-chmodx-multi", files: []string{"a.sh", ".b.sh"}},
+			{name: "single glob match with quote and space", src: filepath.Join(quoted, "*.sh"), dst: "/tmp/sudo-chmodx-quoted",
+				files: []string{"it's a b.sh"}},
 		}
 		for _, tt := range tbl {
 			t.Run(tt.name, func(t *testing.T) {
@@ -1751,7 +1755,7 @@ func Test_execCmdWithTmp(t *testing.T) {
 				_, err = ec.Copy(ctx)
 				require.NoError(t, err)
 				for _, f := range tt.files {
-					out, err := sess.Run(ctx, "stat -c '%A' "+tt.dst+"/"+f, nil)
+					out, err := sess.Run(ctx, "stat -c '%A' '"+singleQuoted(tt.dst+"/"+f)+"'", nil)
 					require.NoError(t, err)
 					require.Len(t, out, 1)
 					assert.Regexp(t, "^-rwx", out[0], f)
