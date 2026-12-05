@@ -236,13 +236,13 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 	if !ec.cmd.Options.Sudo {
 		// if sudo is not set, we can use the original destination and upload the file directly
 		resp.details = fmt.Sprintf(" {copy: %s -> %s}", src, dst)
-		opts := &executor.UpDownOpts{Mkdir: ec.cmd.Copy.Mkdir, Force: ec.cmd.Copy.Force, Exclude: ec.cmd.Copy.Exclude}
+		opts := &executor.UpDownOpts{Mkdir: ec.cmd.Copy.Mkdir, Force: ec.cmd.Copy.Force, Exclude: ec.cmd.Copy.Exclude, IntoDir: true}
 		if err := ec.exec.Upload(ctx, src, dst, opts); err != nil {
 			return resp, ec.errorFmt("can't copy file to %s: %w", ec.hostAddr, err)
 		}
 		if ec.cmd.Copy.ChmodX {
-			if _, err := ec.exec.Run(ctx, fmt.Sprintf("chmod +x %s", dst), discardOutput); err != nil {
-				return resp, ec.errorFmt("can't chmod +x file on %s: %w", ec.hostAddr, err)
+			if err := ec.chmodCopied(ctx, src, dst); err != nil {
+				return resp, err
 			}
 			resp.details = fmt.Sprintf(" {copy: %s -> %s, chmod: +x}", src, dst)
 		}
@@ -771,6 +771,27 @@ func (ec *execCmd) SecretsFile(ctx context.Context) (resp execCmdResp, err error
 		return resp, ec.errorFmt("can't install secrets file on %s: %w", ec.hostAddr, err)
 	}
 	return resp, nil
+}
+
+// chmodCopied makes the files a copy wrote executable. it chmods them, not dst, because a single
+// file may have gone into dst as a directory.
+func (ec *execCmd) chmodCopied(ctx context.Context, src, dst string) error {
+	out, err := ec.exec.Run(ctx, fmt.Sprintf("if [ -d %s ]; then echo dir; fi", dst), nil)
+	if err != nil {
+		return ec.errorFmt("can't check %s on %s: %w", dst, ec.hostAddr, err)
+	}
+	dstIsDir := len(out) > 0 && strings.TrimSpace(out[0]) == "dir"
+	files, err := executor.UploadTargets(src, dst, dstIsDir, ec.cmd.Copy.Exclude)
+	if err != nil {
+		return ec.errorFmt("can't list copied files for %s: %w", ec.hostAddr, err)
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	if _, err := ec.exec.Run(ctx, "chmod +x "+strings.Join(files, " "), discardOutput); err != nil {
+		return ec.errorFmt("can't chmod +x file on %s: %w", ec.hostAddr, err)
+	}
+	return nil
 }
 
 // missingFinalNewline reports whether file ends with a byte other than a newline. a missing,

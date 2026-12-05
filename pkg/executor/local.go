@@ -74,12 +74,13 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 		return fmt.Errorf("source file %q not found", src)
 	}
 
-	var mkdir bool
+	var mkdir, intoDir bool
 	var exclude []string
 
 	if opts != nil {
 		mkdir = opts.Mkdir
 		exclude = opts.Exclude
+		intoDir = opts.IntoDir && len(matches) == 1
 	}
 
 	if mkdir {
@@ -113,7 +114,7 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 		}
 
 		destination := dst
-		if dstInfo, e := os.Stat(dst); len(matches) > 1 || strings.HasSuffix(dst, "/") || (e == nil && dstInfo.IsDir()) {
+		if dstInfo, e := os.Stat(dst); len(matches) > 1 || strings.HasSuffix(dst, "/") || (intoDir && e == nil && dstInfo.IsDir()) {
 			destination = filepath.Join(dst, filepath.Base(match))
 		}
 

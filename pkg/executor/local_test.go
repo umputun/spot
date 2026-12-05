@@ -990,9 +990,16 @@ func TestLocal_UploadOneGlobMatchIntoDir(t *testing.T) {
 
 	t.Run("existing directory", func(t *testing.T) {
 		dst := t.TempDir()
-		err := l.Upload(context.Background(), filepath.Join(srcDir, "*.conf"), dst, nil)
+		err := l.Upload(context.Background(), filepath.Join(srcDir, "*.conf"), dst, &UpDownOpts{IntoDir: true})
 		require.NoError(t, err)
 		assert.FileExists(t, filepath.Join(dst, "app.conf"))
+	})
+
+	t.Run("existing directory without IntoDir is not entered", func(t *testing.T) {
+		dst := t.TempDir()
+		err := l.Upload(context.Background(), filepath.Join(srcDir, "*.conf"), dst, nil)
+		require.Error(t, err)
+		assert.NoFileExists(t, filepath.Join(dst, "app.conf"))
 	})
 
 	t.Run("trailing slash", func(t *testing.T) {

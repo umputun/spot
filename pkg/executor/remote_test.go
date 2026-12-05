@@ -183,13 +183,44 @@ func TestExecuter_UploadOneGlobMatchIntoDir(t *testing.T) {
 	// /tmp/one is an existing directory; the glob matches only data1.txt
 	err = sess.Upload(ctx, "testdata/data2.txt", "/tmp/one/data2.txt", &UpDownOpts{Mkdir: true})
 	require.NoError(t, err)
-	err = sess.Upload(ctx, "testdata/data1*.txt", "/tmp/one", nil)
+	err = sess.Upload(ctx, "testdata/data1*.txt", "/tmp/one", &UpDownOpts{IntoDir: true})
 	require.NoError(t, err)
+	assertRemoteFile(ctx, t, sess, "/tmp/one/data1.txt", "testdata/data1.txt")
 
-	tmpFile := filepath.Join(t.TempDir(), "data1.txt")
-	err = sess.Download(ctx, "/tmp/one/data1.txt", tmpFile, nil)
-	require.NoError(t, err)
-	exp, err := os.ReadFile("testdata/data1.txt")
+	t.Run("trailing slash", func(t *testing.T) {
+		err := sess.Upload(ctx, "testdata/data1*.txt", "/tmp/new/", &UpDownOpts{Mkdir: true})
+		require.NoError(t, err)
+		assertRemoteFile(ctx, t, sess, "/tmp/new/data1.txt", "testdata/data1.txt")
+	})
+
+	t.Run("several matches do not go into a directory named like one of them", func(t *testing.T) {
+		_, err := sess.Run(ctx, "mkdir -p /tmp/multi/data1.txt", nil)
+		require.NoError(t, err)
+		err = sess.Upload(ctx, "testdata/data*.txt", "/tmp/multi", &UpDownOpts{IntoDir: true})
+		require.Error(t, err)
+		out, err := sess.Run(ctx, "ls -A /tmp/multi/data1.txt", nil)
+		require.NoError(t, err)
+		assert.Empty(t, out)
+	})
+
+	t.Run("sync does not write a file into a directory of the same name", func(t *testing.T) {
+		src := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(src, "x"), []byte("file"), 0o644))
+		_, err := sess.Run(ctx, "mkdir -p /tmp/collide/x", nil)
+		require.NoError(t, err)
+		_, err = sess.Sync(ctx, src, "/tmp/collide", &SyncOpts{})
+		require.Error(t, err)
+		out, err := sess.Run(ctx, "ls -A /tmp/collide/x", nil)
+		require.NoError(t, err)
+		assert.Empty(t, out)
+	})
+}
+
+func assertRemoteFile(ctx context.Context, t *testing.T, sess *Remote, remote, local string) {
+	t.Helper()
+	tmpFile := filepath.Join(t.TempDir(), filepath.Base(remote))
+	require.NoError(t, sess.Download(ctx, remote, tmpFile, nil))
+	exp, err := os.ReadFile(local)
 	require.NoError(t, err)
 	act, err := os.ReadFile(tmpFile)
 	require.NoError(t, err)

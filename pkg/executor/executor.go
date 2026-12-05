@@ -5,7 +5,10 @@ package executor
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -35,6 +38,7 @@ type UpDownOpts struct {
 	Mkdir   bool     // create remote directory if it does not exist
 	Force   bool     // overwrite existing files on remote
 	Exclude []string // exclude files matching the given patterns
+	IntoDir bool     // a single source file uploaded onto an existing directory goes inside it, as cp does
 }
 
 // SyncOpts is a struct for sync options.
@@ -134,6 +138,33 @@ func newLineCapture(opts *RunOpts) *lineCapture {
 		return &lineCapture{}
 	}
 	return &lineCapture{keep: opts.KeepLine}
+}
+
+// UploadTargets returns the remote files an upload of the src glob to dst writes: one per match that
+// is not excluded, inside dst when dst is a directory (dstIsDir, several matches or a trailing slash),
+// otherwise dst itself.
+func UploadTargets(src, dst string, dstIsDir bool, exclude []string) ([]string, error) {
+	matches, err := filepath.Glob(src)
+	if err != nil {
+		return nil, fmt.Errorf("failed to expand glob pattern %s: %w", src, err)
+	}
+	intoDir := dstIsDir || len(matches) > 1 || strings.HasSuffix(dst, "/")
+	var res []string
+	for _, match := range matches {
+		relPath, e := filepath.Rel(filepath.Dir(src), match)
+		if e != nil {
+			return nil, fmt.Errorf("failed to build relative path for %s: %w", match, e)
+		}
+		info, statErr := os.Stat(match)
+		if isExcluded(relPath, statErr == nil && info.IsDir(), exclude) {
+			continue
+		}
+		if !intoDir {
+			return []string{dst}, nil
+		}
+		res = append(res, path.Join(dst, filepath.Base(match)))
+	}
+	return res, nil
 }
 
 // isExcluded reports whether fpath matches any of the exclude patterns. A pattern ending in "/*"
