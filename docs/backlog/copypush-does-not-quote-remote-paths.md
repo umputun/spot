@@ -6,8 +6,7 @@ added: 2026-09-04
 # copyPush interpolates remote paths into shell commands unquoted
 
 Shell commands in `copyPush` take the destination straight from the playbook with no quoting:
-`chmod +x %s` in the non-sudo arm, and in the sudo arm `mv -f %s %s` (its source is unquoted too
-when it is the temp path built from the base name of `dst`), the glob branch's `mkdir -p` and the
+`chmod +x %s` in the non-sudo arm, and in the sudo arm the `dst` of `mv -f`, the glob branch's `mkdir -p` and the
 `dst` argument it passes to `sh -c`, and `mkdir -p` on `filepath.Dir(dst)`. A `dst` containing a
 space splits into two words, so `mv` reports a usage error and the copy fails after the file has
 already been staged in the remote temp directory, leaving it behind.

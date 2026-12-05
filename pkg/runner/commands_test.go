@@ -1706,6 +1706,47 @@ func Test_execCmdWithTmp(t *testing.T) {
 		assert.Regexp(t, "^-rwx", out[0], "the copied file should be executable")
 	})
 
+	t.Run("copy a single file with sudo into a directory", func(t *testing.T) {
+		tbl := []struct {
+			name, prep, dst, want string
+			mkdir                 bool
+		}{
+			{name: "existing directory", prep: "mkdir -p /tmp/sudo-into", dst: "/tmp/sudo-into", want: "/tmp/sudo-into/inventory.yml"},
+			{name: "new slash-ended directory with mkdir", dst: "/tmp/sudo-new/", want: "/tmp/sudo-new/inventory.yml", mkdir: true},
+		}
+		for _, tt := range tbl {
+			t.Run(tt.name, func(t *testing.T) {
+				if tt.prep != "" {
+					_, err := sess.Run(ctx, tt.prep, nil)
+					require.NoError(t, err)
+				}
+				ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{
+					Options: config.CmdOptions{Sudo: true},
+					Copy:    config.CopyInternal{Source: "testdata/inventory.yml", Dest: tt.dst, Mkdir: tt.mkdir}}}
+				_, err := ec.Copy(ctx)
+				require.NoError(t, err)
+				out, err := sess.Run(ctx, "find "+strings.TrimSuffix(tt.dst, "/")+" -type f", nil)
+				require.NoError(t, err)
+				assert.Equal(t, []string{tt.want}, out)
+			})
+		}
+	})
+
+	t.Run("copy a backslash-escaped single file with sudo into a directory", func(t *testing.T) {
+		srcDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, "my report.txt"), []byte("report"), 0o644))
+		_, err := sess.Run(ctx, "mkdir -p /tmp/sudo-esc", nil)
+		require.NoError(t, err)
+		ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{
+			Options: config.CmdOptions{Sudo: true},
+			Copy:    config.CopyInternal{Source: srcDir + `/my\ report.txt`, Dest: "/tmp/sudo-esc"}}}
+		_, err = ec.Copy(ctx)
+		require.NoError(t, err)
+		out, err := sess.Run(ctx, "find /tmp/sudo-esc -type f", nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"/tmp/sudo-esc/my report.txt"}, out)
+	})
+
 	t.Run("copy a single file with sudo and chmod+x", func(t *testing.T) {
 		wr := bytes.NewBuffer(nil)
 		log.SetOutput(io.MultiWriter(wr, os.Stdout))
