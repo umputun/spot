@@ -893,6 +893,44 @@ func TestLocal_UploadMultiGlobMkdir(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dst, "b.txt"))
 }
 
+func TestLocal_UploadForcedOntoItself(t *testing.T) {
+	tbl := []struct {
+		name, src, dst string
+		wantErr        string
+	}{
+		{name: "glob into its own directory", src: "*.conf", dst: "."},
+		{name: "single-match glob into its own directory", src: "a*.conf", dst: ".", wantErr: "is a directory"},
+		{name: "single file onto its own path", src: "a.conf", dst: "a.conf"},
+		{name: "single file onto a symlink to itself", src: "a.conf", dst: "link.conf"},
+		{name: "directory onto itself still fails", src: "*", dst: ".", wantErr: "is a directory"},
+	}
+
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "a.conf"), []byte("aaa"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "b.conf"), []byte("bbb"), 0o644))
+			require.NoError(t, os.Symlink(filepath.Join(dir, "a.conf"), filepath.Join(dir, "link.conf")))
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0o755))
+
+			l := &Local{}
+			err := l.Upload(context.Background(), filepath.Join(dir, tt.src), filepath.Join(dir, tt.dst),
+				&UpDownOpts{Force: true})
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			for name, want := range map[string]string{"a.conf": "aaa", "b.conf": "bbb"} {
+				got, err := os.ReadFile(filepath.Join(dir, name))
+				require.NoError(t, err)
+				assert.Equal(t, want, string(got), "file %s", name)
+			}
+		})
+	}
+}
+
 func TestLocal_UploadCanceledContext(t *testing.T) {
 	srcDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "a.txt"), []byte("a"), 0o644))
