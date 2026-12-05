@@ -444,7 +444,7 @@ Copy also supports list format to copy multiple files at once:
     - {"src": "testdata/*.yml", "dst": "/tmp/things"}
 ```
 
-Copy file and making it executable is also supported:
+Copy file and making it executable is also supported. With `chmod+x` every copied file is made executable, including each file a glob matches. Without sudo, execute is set for owner, group and others whatever the umask; with sudo, `chmod +x` runs on the host, so its umask applies:
 
 ```yaml
 - name: copy file and make it executable

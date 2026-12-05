@@ -233,6 +233,10 @@ func (ec *execCmd) Copy(ctx context.Context) (resp execCmdResp, err error) {
 
 // copyPush uploads files from local machine to remote host
 func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdResp, err error) {
+	// an empty dst would put several matches at the filesystem root, since upload joins dst + "/" + name
+	if dst == "" {
+		return resp, ec.errorFmt("can't copy %s to %s: empty destination", src, ec.hostAddr)
+	}
 	if !ec.cmd.Options.Sudo {
 		// if sudo is not set, we can use the original destination and upload the file directly
 		resp.details = fmt.Sprintf(" {copy: %s -> %s}", src, dst)

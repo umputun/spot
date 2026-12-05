@@ -1857,6 +1857,34 @@ func Test_execCmdWithTmp(t *testing.T) {
 	})
 }
 
+func Test_execCmd_CopyEmptyDst(t *testing.T) {
+	tbl := []struct {
+		name string
+		cmd  config.Cmd
+	}{
+		{name: "empty env variable", cmd: config.Cmd{Environment: map[string]string{"DEPLOY_DIR": ""},
+			Copy: config.CopyInternal{Source: "testdata/*.yml", Dest: "$DEPLOY_DIR", Direction: "push"}}},
+		{name: "no dst", cmd: config.Cmd{Copy: config.CopyInternal{Source: "testdata/*.yml", Direction: "push"}}},
+		{name: "no dst with sudo", cmd: config.Cmd{Options: config.CmdOptions{Sudo: true},
+			Copy: config.CopyInternal{Source: "testdata/*.yml", Direction: "push"}}},
+	}
+
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			mockExec := &mocks.InterfaceMock{
+				RunFunc:    func(context.Context, string, *executor.RunOpts) ([]string, error) { return nil, nil },
+				UploadFunc: func(context.Context, string, string, *executor.UpDownOpts) error { return nil },
+				DeleteFunc: func(context.Context, string, *executor.DeleteOpts) error { return nil },
+			}
+			ec := execCmd{exec: mockExec, tsk: &config.Task{Name: "test"}, hostAddr: "h1:22", hostName: "h1", cmd: tt.cmd}
+			_, err := ec.Copy(context.Background())
+			require.ErrorContains(t, err, "empty destination")
+			assert.Empty(t, mockExec.UploadCalls())
+			assert.Empty(t, mockExec.RunCalls())
+		})
+	}
+}
+
 func Test_execCmd_ScriptAcceptsDeclaredVarsOnly(t *testing.T) {
 	tbl := []struct {
 		name       string

@@ -215,6 +215,17 @@ func TestExecuter_UploadOneGlobMatchIntoDir(t *testing.T) {
 		assert.Empty(t, out)
 	})
 
+	t.Run("mkdir keeps dot-dot after a symlink", func(t *testing.T) {
+		_, err := sess.Run(ctx, "mkdir -p /tmp/rel/v1 && ln -sfn /tmp/rel/v1 /tmp/cur", nil)
+		require.NoError(t, err)
+		err = sess.Upload(ctx, "testdata/data*.txt", "/tmp/cur/../bin", &UpDownOpts{Mkdir: true})
+		require.NoError(t, err)
+		assertRemoteFile(ctx, t, sess, "/tmp/rel/bin/data1.txt", "testdata/data1.txt")
+		out, err := sess.Run(ctx, "test -e /tmp/bin && echo exists || echo absent", nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"absent"}, out)
+	})
+
 	t.Run("sync does not write a file into a directory of the same name", func(t *testing.T) {
 		src := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(src, "x"), []byte("file"), 0o644))

@@ -36,7 +36,7 @@ type UpDownOpts struct {
 	Force   bool     // overwrite existing files on remote
 	Exclude []string // exclude files matching the given patterns
 	IntoDir bool     // a single source file uploaded onto an existing directory goes inside it, as cp does
-	ChmodX  bool     // add +x to the mode of every uploaded file
+	ChmodX  bool     // add execute for owner, group and others to every uploaded file; the umask does not apply
 }
 
 // SyncOpts is a struct for sync options.

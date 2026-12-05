@@ -92,12 +92,15 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 		}
 	}
 
-	if mkdir {
-		// with multiple matches or a trailing slash dst is treated as a directory, so create it; otherwise create its parent
-		mkdirTarget := filepath.Dir(dst)
-		if len(matches) > 1 || strings.HasSuffix(dst, "/") {
-			mkdirTarget = dst
-		}
+	mkdirTarget := ""
+	// cut by string: filepath.Dir resolves ".." lexically, the filesystem after following symlinks
+	if i := strings.LastIndex(dst, "/"); i > 0 {
+		mkdirTarget = dst[:i]
+	}
+	if dstIsDir {
+		mkdirTarget = dst
+	}
+	if mkdir && mkdirTarget != "" {
 		if err = os.MkdirAll(mkdirTarget, 0o750); err != nil {
 			return fmt.Errorf("can't create local dir %s: %w", mkdirTarget, err)
 		}
@@ -150,6 +153,9 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 		// copying a file onto itself truncates it before anything is read
 		if err == nil && srcInfo.Mode().IsRegular() && os.SameFile(srcInfo, dstInfo) {
 			log.Printf("[DEBUG] skip copying %s to %s, same file", match, destination)
+			if mode == dstInfo.Mode() { // chmod needs ownership even when nothing changes
+				continue
+			}
 			if err = os.Chmod(destination, mode); err != nil {
 				return fmt.Errorf("can't set mode of %s: %w", destination, err)
 			}

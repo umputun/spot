@@ -931,6 +931,60 @@ func TestLocal_UploadForcedOntoItself(t *testing.T) {
 	}
 }
 
+func TestLocal_UploadMkdirKeepsDotDotAfterSymlink(t *testing.T) {
+	tbl := []struct {
+		name, src, dst, want string
+		opts                 *UpDownOpts
+	}{
+		{name: "single file to a new name", src: "data1.txt", dst: "cur/../bin/out.txt", want: "rel/bin/out.txt",
+			opts: &UpDownOpts{Mkdir: true}},
+		{name: "one match into an existing directory", src: "data1*.txt", dst: "cur/../sub/in", want: "rel/sub/in/data1.txt",
+			opts: &UpDownOpts{Mkdir: true, IntoDir: true}},
+		{name: "several matches", src: "data*.txt", dst: "cur/../many", want: "rel/many/data1.txt",
+			opts: &UpDownOpts{Mkdir: true}},
+	}
+
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			srcDir, root := t.TempDir(), t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(srcDir, "data1.txt"), []byte("one"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(srcDir, "data2.txt"), []byte("two"), 0o644))
+			require.NoError(t, os.MkdirAll(filepath.Join(root, "rel", "v1"), 0o755))
+			require.NoError(t, os.MkdirAll(filepath.Join(root, "rel", "sub", "in"), 0o755))
+			require.NoError(t, os.Symlink(filepath.Join(root, "rel", "v1"), filepath.Join(root, "cur")))
+
+			l := &Local{}
+			err := l.Upload(context.Background(), filepath.Join(srcDir, tt.src), root+"/"+tt.dst, tt.opts)
+			require.NoError(t, err)
+			assert.FileExists(t, filepath.Join(root, tt.want))
+			entries, err := os.ReadDir(root)
+			require.NoError(t, err)
+			names := make([]string, 0, len(entries))
+			for _, e := range entries {
+				names = append(names, e.Name())
+			}
+			assert.ElementsMatch(t, []string{"cur", "rel"}, names)
+		})
+	}
+}
+
+func TestLocal_UploadForcedOntoItselfNotOwned(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can chmod any file")
+	}
+	src := "/etc/hosts"
+	before, err := os.Stat(src)
+	require.NoError(t, err)
+
+	l := &Local{}
+	require.NoError(t, l.Upload(context.Background(), src, src, &UpDownOpts{Force: true}))
+
+	after, err := os.Stat(src)
+	require.NoError(t, err)
+	assert.Equal(t, before.Mode(), after.Mode())
+	assert.Equal(t, before.Size(), after.Size())
+}
+
 func TestLocal_UploadForcedOverwritesSameMetadata(t *testing.T) {
 	dir := t.TempDir()
 	src, dst := filepath.Join(dir, "a.conf"), filepath.Join(dir, "c.conf")
