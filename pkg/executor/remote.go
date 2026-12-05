@@ -97,6 +97,13 @@ func (ex *Remote) Upload(ctx context.Context, local, remote string, opts *UpDown
 		if len(matches) > 1 { // if there are multiple files, treat remote as a directory
 			remoteFile = filepath.Join(remote, filepath.Base(match))
 		}
+		if err := ctx.Err(); err != nil { // honor cancellation between files
+			return fmt.Errorf("failed to copy file %q: %w", remoteFile, err)
+		}
+		// sftpUpload would truncate the remote file before reading the directory fails
+		if matchInfo.IsDir() {
+			return fmt.Errorf("can't upload %s to %s: source is a directory", match, remoteFile)
+		}
 		req := sftpReq{
 			client:     ex.client,
 			localFile:  match,
@@ -550,6 +557,11 @@ func (ex *Remote) sftpUpload(ctx context.Context, req sftpReq) error {
 			log.Printf("[INFO] remote file %s identical to local file %s, skipping upload", req.remoteFile, req.localFile)
 			return nil
 		}
+	}
+
+	// the cancellation check after the copy starts comes too late: Create has already truncated the file
+	if err = ctx.Err(); err != nil {
+		return fmt.Errorf("failed to copy file %q: %w", req.remoteFile, err)
 	}
 
 	if req.mkdir {

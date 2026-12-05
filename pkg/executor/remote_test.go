@@ -196,6 +196,39 @@ func TestExecuter_UploadGlobExcludeDirectory(t *testing.T) {
 	assert.NotContains(t, out, "subdir", "excluded directory should not be uploaded")
 }
 
+func TestExecuter_UploadDirectorySource(t *testing.T) {
+	ctx := context.Background()
+	hostAndPort, teardown := startTestContainer(t)
+	defer teardown()
+
+	c, err := NewConnector("testdata/test_ssh_key", time.Second*10, MakeLogs(true, false, nil))
+	require.NoError(t, err)
+	sess, err := c.Connect(ctx, hostAndPort, "h1", "test")
+	require.NoError(t, err)
+	defer sess.Close()
+
+	src := filepath.Join(t.TempDir(), "defaults")
+	require.NoError(t, os.Mkdir(src, 0o755))
+	_, err = sess.Run(ctx, "mkdir -p /tmp/dirsrc && echo 'keep me' > /tmp/dirsrc/defaults", nil)
+	require.NoError(t, err)
+
+	t.Run("existing remote file is kept", func(t *testing.T) {
+		err := sess.Upload(ctx, src, "/tmp/dirsrc/defaults", &UpDownOpts{Force: true})
+		require.ErrorContains(t, err, "is a directory")
+		out, err := sess.Run(ctx, "cat /tmp/dirsrc/defaults", nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"keep me"}, out)
+	})
+
+	t.Run("no remote file is created", func(t *testing.T) {
+		err := sess.Upload(ctx, src, "/tmp/dirsrc/other", &UpDownOpts{Force: true})
+		require.ErrorContains(t, err, "is a directory")
+		out, err := sess.Run(ctx, "ls -1 /tmp/dirsrc", nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"defaults"}, out)
+	})
+}
+
 func TestExecuter_DownloadGlobExcludeDirectory(t *testing.T) {
 	ctx := context.Background()
 	hostAndPort, teardown := startTestContainer(t)
@@ -282,6 +315,45 @@ func TestExecuter_Upload_Canceled(t *testing.T) {
 	cancel()
 	err = sess.Upload(ctx, "testdata/data1.txt", "/tmp/blah/data1.txt", &UpDownOpts{Mkdir: true})
 	require.EqualError(t, err, `failed to copy file "/tmp/blah/data1.txt": context canceled`)
+}
+
+func TestExecuter_UploadCanceledKeepsRemoteFile(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hostAndPort, teardown := startTestContainer(t)
+	defer teardown()
+
+	c, err := NewConnector("testdata/test_ssh_key", time.Second*10, MakeLogs(true, false, nil))
+	require.NoError(t, err)
+	sess, err := c.Connect(ctx, hostAndPort, "h1", "test")
+	require.NoError(t, err)
+	defer sess.Close()
+
+	_, err = sess.Run(ctx, "mkdir -p /tmp/cancel && echo 'keep me' > /tmp/cancel/data1.txt", nil)
+	require.NoError(t, err)
+	cancel()
+
+	tbl := []struct {
+		name   string
+		upload func() error
+	}{
+		{name: "upload", upload: func() error {
+			return sess.Upload(ctx, "testdata/data1.txt", "/tmp/cancel/data1.txt", &UpDownOpts{Force: true})
+		}},
+		{name: "sftp upload", upload: func() error {
+			return sess.sftpUpload(ctx, sftpReq{client: sess.client, localFile: "testdata/data1.txt",
+				remoteFile: "/tmp/cancel/data1.txt", force: true})
+		}},
+	}
+
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			require.ErrorContains(t, tt.upload(), "context canceled")
+			out, err := sess.Run(context.Background(), "cat /tmp/cancel/data1.txt", nil)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"keep me"}, out)
+		})
+	}
 }
 
 func TestExecuter_UploadCanceledWithoutMkdir(t *testing.T) {

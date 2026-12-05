@@ -893,6 +893,96 @@ func TestLocal_UploadMultiGlobMkdir(t *testing.T) {
 	assert.FileExists(t, filepath.Join(dst, "b.txt"))
 }
 
+func TestLocal_UploadForcedOntoItself(t *testing.T) {
+	tbl := []struct {
+		name, src, dst string
+		wantErr        string
+	}{
+		{name: "glob into its own directory", src: "*.conf", dst: "."},
+		{name: "single-match glob into its own directory", src: "a*.conf", dst: ".", wantErr: "is a directory"},
+		{name: "single file onto its own path", src: "a.conf", dst: "a.conf"},
+		{name: "single file onto a symlink to itself", src: "a.conf", dst: "link.conf"},
+		{name: "directory onto itself still fails", src: "*", dst: ".", wantErr: "is a directory"},
+	}
+
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "a.conf"), []byte("aaa"), 0o644))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "b.conf"), []byte("bbb"), 0o644))
+			require.NoError(t, os.Symlink(filepath.Join(dir, "a.conf"), filepath.Join(dir, "link.conf")))
+			require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0o755))
+
+			l := &Local{}
+			err := l.Upload(context.Background(), filepath.Join(dir, tt.src), filepath.Join(dir, tt.dst),
+				&UpDownOpts{Force: true})
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+
+			for name, want := range map[string]string{"a.conf": "aaa", "b.conf": "bbb"} {
+				got, err := os.ReadFile(filepath.Join(dir, name))
+				require.NoError(t, err)
+				assert.Equal(t, want, string(got), "file %s", name)
+			}
+		})
+	}
+}
+
+func TestLocal_UploadForcedOverwritesSameMetadata(t *testing.T) {
+	dir := t.TempDir()
+	src, dst := filepath.Join(dir, "a.conf"), filepath.Join(dir, "c.conf")
+	require.NoError(t, os.WriteFile(src, []byte("aaa"), 0o644))
+	require.NoError(t, os.WriteFile(dst, []byte("ccc"), 0o644))
+	srcInfo, err := os.Stat(src)
+	require.NoError(t, err)
+	require.NoError(t, os.Chtimes(dst, srcInfo.ModTime(), srcInfo.ModTime()))
+
+	l := &Local{}
+	require.NoError(t, l.Upload(context.Background(), src, dst, &UpDownOpts{Force: true}))
+
+	got, err := os.ReadFile(dst)
+	require.NoError(t, err)
+	assert.Equal(t, "aaa", string(got))
+}
+
+func TestLocal_UploadDirectorySource(t *testing.T) {
+	tbl := []struct {
+		name      string
+		dstExists bool
+		force     bool
+	}{
+		{name: "existing destination file", dstExists: true},
+		{name: "existing destination file, forced", dstExists: true, force: true},
+		{name: "no destination file"},
+	}
+
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			src := filepath.Join(t.TempDir(), "defaults")
+			require.NoError(t, os.Mkdir(src, 0o755))
+			dst := filepath.Join(t.TempDir(), "defaults")
+			if tt.dstExists {
+				require.NoError(t, os.WriteFile(dst, []byte("keep me"), 0o644))
+			}
+
+			l := &Local{}
+			err := l.Upload(context.Background(), src, dst, &UpDownOpts{Force: tt.force})
+			require.ErrorContains(t, err, "is a directory")
+
+			got, err := os.ReadFile(dst)
+			if !tt.dstExists {
+				assert.True(t, os.IsNotExist(err), "no destination file should be created")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "keep me", string(got))
+		})
+	}
+}
+
 func TestLocal_UploadCanceledContext(t *testing.T) {
 	srcDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(srcDir, "a.txt"), []byte("a"), 0o644))
