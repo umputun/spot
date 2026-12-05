@@ -254,12 +254,16 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 	tmpDest := tmpRemoteDir + "/" + filepath.Base(dst)
 	mvSrc := tmpDest
 	isGlob := strings.ContainsAny(src, "*?[") // the same patterns Upload expands with filepath.Glob
+	name := filepath.Base(src)
 	if matches, e := filepath.Glob(src); isGlob && e == nil && len(matches) == 1 {
-		// upload writes a single match as a plain file, so mv gets it under its own name, like cp would.
-		// the name comes from the local disk, so it is quoted before the remote shell reads it
-		tmpDest = tmpRemoteDir + "/" + filepath.Base(matches[0])
-		mvSrc = "'" + singleQuoted(tmpDest) + "'"
+		name = filepath.Base(matches[0])
 		isGlob = false
+	}
+	if !isGlob {
+		// a single file is staged under its own name, so mv puts it into dst when dst is a directory and renames
+		// it otherwise, like cp would. the name comes from the local disk, so it is quoted for the remote shell
+		tmpDest = tmpRemoteDir + "/" + name
+		mvSrc = "'" + singleQuoted(tmpDest) + "'"
 	}
 
 	// upload to a temporary directory with mkdir

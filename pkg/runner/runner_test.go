@@ -532,8 +532,8 @@ func TestProcess_RunWithSudo(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 1, res.Commands)
 		assert.Equal(t, 1, res.Hosts)
-		assert.Contains(t, outWriter.String(), "> sudo mv -f /tmp/.spot-")
-		assert.Contains(t, outWriter.String(), "/conf.yml /srv/conf.yml")
+		assert.Contains(t, outWriter.String(), "> sudo mv -f '/tmp/.spot-")
+		assert.Contains(t, outWriter.String(), "/conf.yml' /srv/conf.yml")
 
 		p.Only = []string{"root only stat /srv/conf.yml"}
 		_, err = p.Run(ctx, "task1", testingHostAndPort)
