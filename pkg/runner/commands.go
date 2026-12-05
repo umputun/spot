@@ -236,14 +236,12 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 	if !ec.cmd.Options.Sudo {
 		// if sudo is not set, we can use the original destination and upload the file directly
 		resp.details = fmt.Sprintf(" {copy: %s -> %s}", src, dst)
-		opts := &executor.UpDownOpts{Mkdir: ec.cmd.Copy.Mkdir, Force: ec.cmd.Copy.Force, Exclude: ec.cmd.Copy.Exclude}
+		opts := &executor.UpDownOpts{Mkdir: ec.cmd.Copy.Mkdir, Force: ec.cmd.Copy.Force, Exclude: ec.cmd.Copy.Exclude,
+			IntoDir: true, ChmodX: ec.cmd.Copy.ChmodX}
 		if err := ec.exec.Upload(ctx, src, dst, opts); err != nil {
 			return resp, ec.errorFmt("can't copy file to %s: %w", ec.hostAddr, err)
 		}
 		if ec.cmd.Copy.ChmodX {
-			if _, err := ec.exec.Run(ctx, fmt.Sprintf("chmod +x %s", dst), discardOutput); err != nil {
-				return resp, ec.errorFmt("can't chmod +x file on %s: %w", ec.hostAddr, err)
-			}
 			resp.details = fmt.Sprintf(" {copy: %s -> %s, chmod: +x}", src, dst)
 		}
 		return resp, nil

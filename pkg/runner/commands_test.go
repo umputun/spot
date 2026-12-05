@@ -1693,6 +1693,19 @@ func Test_execCmdWithTmp(t *testing.T) {
 		assert.Contains(t, wr.String(), fmt.Sprintf("cannot access '%s'", tmpPath))
 	})
 
+	t.Run("copy a single file into an existing directory with chmod+x", func(t *testing.T) {
+		_, err := sess.Run(ctx, "mkdir -p /tmp/chmod-into", nil)
+		require.NoError(t, err)
+		ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{
+			Copy: config.CopyInternal{Source: "testdata/inventory.yml", Dest: "/tmp/chmod-into", ChmodX: true}}}
+		_, err = ec.Copy(ctx)
+		require.NoError(t, err)
+		out, err := sess.Run(ctx, "stat -c '%A' /tmp/chmod-into/inventory.yml", nil)
+		require.NoError(t, err)
+		require.Len(t, out, 1)
+		assert.Regexp(t, "^-rwx", out[0], "the copied file should be executable")
+	})
+
 	t.Run("copy a single file with sudo and chmod+x", func(t *testing.T) {
 		wr := bytes.NewBuffer(nil)
 		log.SetOutput(io.MultiWriter(wr, os.Stdout))

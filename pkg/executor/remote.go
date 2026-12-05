@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -94,8 +95,10 @@ func (ex *Remote) Upload(ctx context.Context, local, remote string, opts *UpDown
 		}
 
 		remoteFile := remote
-		if len(matches) > 1 { // if there are multiple files, treat remote as a directory
-			remoteFile = filepath.Join(remote, filepath.Base(match))
+		// with multiple files or a trailing slash, treat remote as a directory
+		dirSuffix := strings.HasSuffix(remote, "/")
+		if len(matches) > 1 || dirSuffix {
+			remoteFile = strings.TrimRight(remote, "/") + "/" + filepath.Base(match)
 		}
 		if err := ctx.Err(); err != nil { // honor cancellation between files
 			return fmt.Errorf("failed to copy file %q: %w", remoteFile, err)
@@ -110,6 +113,8 @@ func (ex *Remote) Upload(ctx context.Context, local, remote string, opts *UpDown
 			remoteFile: remoteFile,
 			mkdir:      opts != nil && opts.Mkdir,
 			force:      opts != nil && opts.Force,
+			intoDir:    opts != nil && opts.IntoDir && len(matches) == 1 && !dirSuffix,
+			chmodX:     opts != nil && opts.ChmodX,
 			remoteHost: host,
 			remotePort: port,
 		}
@@ -380,6 +385,8 @@ type sftpReq struct {
 	remoteFile string
 	mkdir      bool
 	force      bool
+	intoDir    bool // remoteFile may be an existing directory to upload into
+	chmodX     bool // add +x to the uploaded file's mode
 	client     *ssh.Client
 }
 
@@ -549,10 +556,18 @@ func (ex *Remote) sftpUpload(ctx context.Context, req sftpReq) error {
 	log.Printf("[DEBUG] file mode for %s: %s", req.localFile, fmt.Sprintf("%04o", inpFi.Mode().Perm()))
 
 	remoteFi, err := sftpClient.Stat(req.remoteFile)
+	if req.intoDir && err == nil && remoteFi.IsDir() { // copy into an existing directory, as cp does
+		req.remoteFile = strings.TrimRight(req.remoteFile, "/") + "/" + filepath.Base(req.localFile)
+		remoteFi, err = sftpClient.Stat(req.remoteFile)
+	}
+	mode := inpFi.Mode()
+	if req.chmodX {
+		mode |= 0o111
+	}
 	if err == nil {
 		// if remote file exists, and has the same size, mod time and mode, skip upload. Force flag overrides this.
 		isSame := !req.force && remoteFi.Size() == inpFi.Size() &&
-			isWithinOneSecond(remoteFi.ModTime(), inpFi.ModTime()) && remoteFi.Mode() == inpFi.Mode()
+			isWithinOneSecond(remoteFi.ModTime(), inpFi.ModTime()) && remoteFi.Mode() == mode
 		if isSame {
 			log.Printf("[INFO] remote file %s identical to local file %s, skipping upload", req.remoteFile, req.localFile)
 			return nil
@@ -606,7 +621,7 @@ func (ex *Remote) sftpUpload(ctx context.Context, req sftpReq) error {
 		}
 	}
 
-	if err = remoteFh.Chmod(inpFi.Mode().Perm()); err != nil {
+	if err = remoteFh.Chmod(mode.Perm()); err != nil {
 		return fmt.Errorf("failed to set permissions on remote file %q: %v", req.remoteFile, err)
 	}
 

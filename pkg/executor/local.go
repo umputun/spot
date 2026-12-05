@@ -74,18 +74,28 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 		return fmt.Errorf("source file %q not found", src)
 	}
 
-	var mkdir bool
+	var mkdir, chmodX bool
 	var exclude []string
 
 	if opts != nil {
 		mkdir = opts.Mkdir
 		exclude = opts.Exclude
+		chmodX = opts.ChmodX
+	}
+
+	// with multiple matches or a trailing slash dst is a directory; a single match goes into dst when it is an
+	// existing directory and the caller asked for it
+	dstIsDir := len(matches) > 1 || strings.HasSuffix(dst, "/")
+	if !dstIsDir && opts != nil && opts.IntoDir {
+		if fi, e := os.Stat(dst); e == nil && fi.IsDir() {
+			dstIsDir = true
+		}
 	}
 
 	if mkdir {
-		// with multiple matches dst is treated as a directory, so create it; otherwise create its parent
+		// with multiple matches or a trailing slash dst is treated as a directory, so create it; otherwise create its parent
 		mkdirTarget := filepath.Dir(dst)
-		if len(matches) > 1 {
+		if len(matches) > 1 || strings.HasSuffix(dst, "/") {
 			mkdirTarget = dst
 		}
 		if err = os.MkdirAll(mkdirTarget, 0o750); err != nil {
@@ -113,8 +123,12 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 		}
 
 		destination := dst
-		if len(matches) > 1 {
-			destination = filepath.Join(dst, filepath.Base(match))
+		if dstIsDir {
+			destination = strings.TrimRight(dst, "/") + "/" + filepath.Base(match)
+		}
+		mode := srcInfo.Mode()
+		if chmodX {
+			mode |= 0o111
 		}
 
 		// check destination file info
@@ -127,7 +141,7 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 		forced := opts != nil && opts.Force
 		isSame := func() bool {
 			return srcInfo.Size() == dstInfo.Size() && srcInfo.ModTime().Equal(dstInfo.ModTime()) &&
-				srcInfo.Mode() == dstInfo.Mode()
+				mode == dstInfo.Mode()
 		}
 		if err == nil && !forced && isSame() {
 			log.Printf("[DEBUG] skip copying %s to %s, same size and modification time", match, destination)
@@ -136,6 +150,9 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 		// copying a file onto itself truncates it before anything is read
 		if err == nil && srcInfo.Mode().IsRegular() && os.SameFile(srcInfo, dstInfo) {
 			log.Printf("[DEBUG] skip copying %s to %s, same file", match, destination)
+			if err = os.Chmod(destination, mode); err != nil {
+				return fmt.Errorf("can't set mode of %s: %w", destination, err)
+			}
 			continue
 		}
 		// copyFile would truncate the destination before reading the directory fails
@@ -143,7 +160,7 @@ func (l *Local) Upload(ctx context.Context, src, dst string, opts *UpDownOpts) (
 			return fmt.Errorf("can't copy local file from %s to %s: source is a directory", match, destination)
 		}
 
-		if err = l.copyFile(match, destination); err != nil {
+		if err = l.copyFile(match, destination, mode); err != nil {
 			return fmt.Errorf("can't copy local file from %s to %s: %w", match, dst, err)
 		}
 	}
@@ -296,7 +313,7 @@ func (l *Local) removeExtraDstFiles(ctx context.Context, src, dst string, excl [
 }
 
 // nolint
-func (l *Local) copyFile(src, dst string) error {
+func (l *Local) copyFile(src, dst string, mode os.FileMode) error {
 	srcFile, err := os.Open(src)
 	if err != nil {
 		return err
@@ -317,11 +334,7 @@ func (l *Local) copyFile(src, dst string) error {
 		return err
 	}
 
-	fi, err := srcFile.Stat()
-	if err != nil {
-		return err
-	}
-	if err := os.Chmod(dst, fi.Mode()); err != nil {
+	if err := os.Chmod(dst, mode); err != nil {
 		return err
 	}
 
