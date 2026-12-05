@@ -62,6 +62,11 @@ func TestFreePort(t *testing.T) {
 		require.EqualError(t, err, fmt.Sprintf("no free port in %d-%d after 3 attempts", port, port))
 	})
 
+	t.Run("returns a listen error other than a taken port", func(t *testing.T) {
+		_, err := freePort(70000, 70000, 3)
+		require.ErrorContains(t, err, "can't listen on port 70000")
+	})
+
 	t.Run("retries past a taken port", func(t *testing.T) {
 		var free int
 		var held net.Listener

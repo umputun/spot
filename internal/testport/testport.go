@@ -3,10 +3,12 @@ package testport
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math/big"
 	"net"
 	"strconv"
+	"syscall"
 	"testing"
 
 	"github.com/moby/moby/api/types/container"
@@ -49,8 +51,11 @@ func freePort(lo, hi, attempts int) (int, error) {
 		}
 		port := lo + int(n.Int64())
 		ln, err := net.Listen("tcp", ":"+strconv.Itoa(port)) //nolint:gosec // docker publishes on all interfaces too
-		if err != nil {
+		if errors.Is(err, syscall.EADDRINUSE) {
 			continue
+		}
+		if err != nil {
+			return 0, fmt.Errorf("can't listen on port %d: %w", port, err)
 		}
 		if err := ln.Close(); err != nil {
 			return 0, fmt.Errorf("can't release port %d: %w", port, err)
