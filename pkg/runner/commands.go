@@ -276,6 +276,14 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 		}
 	}()
 
+	if ec.cmd.Copy.ChmodX {
+		// chmod the staged files, not dst: dst may be the directory they land in, and mv keeps their mode
+		chmodCmd := fmt.Sprintf("chmod -R +x '%s'", singleQuoted(tmpDest))
+		if _, err := ec.exec.Run(ctx, chmodCmd, discardOutput); err != nil {
+			return resp, ec.errorFmt("can't chmod +x file on %s: %w", ec.hostAddr, err)
+		}
+	}
+
 	mvCmd := fmt.Sprintf("mv -f %s %s", mvSrc, dst) // move a single file
 	if isGlob && !strings.HasSuffix(tmpDest, "/") {
 		// a shell * would skip the dotfiles the glob matched, so find passes every staged file; sh -c puts dst
@@ -301,10 +309,6 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 		}
 	}
 	if ec.cmd.Copy.ChmodX {
-		chmodCmd := ec.wrapWithSudo(fmt.Sprintf("chmod +x %s", dst))
-		if _, err := ec.exec.Run(ctx, chmodCmd, discardOutput); err != nil {
-			return resp, ec.errorFmt("can't chmod +x file on %s: %w", ec.hostAddr, err)
-		}
 		resp.details = fmt.Sprintf(" {copy: %s -> %s, sudo: true, chmod: +x}", src, dst)
 	}
 

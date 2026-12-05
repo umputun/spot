@@ -1728,6 +1728,38 @@ func Test_execCmdWithTmp(t *testing.T) {
 		assert.Contains(t, wr.String(), fmt.Sprintf("cannot access '%s'", tmpPath))
 	})
 
+	t.Run("copy into a directory with sudo and chmod+x makes the files executable", func(t *testing.T) {
+		src := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(src, "one.sh"), []byte("one"), 0o644))
+		multi := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(multi, "a.sh"), []byte("a"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(multi, ".b.sh"), []byte("b"), 0o644))
+
+		tbl := []struct {
+			name, src, dst string
+			files          []string
+		}{
+			{name: "single glob match", src: filepath.Join(src, "*.sh"), dst: "/tmp/sudo-chmodx-one", files: []string{"one.sh"}},
+			{name: "several glob matches", src: filepath.Join(multi, "*.sh"), dst: "/tmp/sudo-chmodx-multi", files: []string{"a.sh", ".b.sh"}},
+		}
+		for _, tt := range tbl {
+			t.Run(tt.name, func(t *testing.T) {
+				_, err := sess.Run(ctx, "mkdir -p "+tt.dst, nil)
+				require.NoError(t, err)
+				ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Options: config.CmdOptions{Sudo: true},
+					Copy: config.CopyInternal{Source: tt.src, Dest: tt.dst, ChmodX: true}}}
+				_, err = ec.Copy(ctx)
+				require.NoError(t, err)
+				for _, f := range tt.files {
+					out, err := sess.Run(ctx, "stat -c '%A' "+tt.dst+"/"+f, nil)
+					require.NoError(t, err)
+					require.Len(t, out, 1)
+					assert.Regexp(t, "^-rwx", out[0], f)
+				}
+			})
+		}
+	})
+
 	t.Run("copy multiple files with sudo", func(t *testing.T) {
 		wr := bytes.NewBuffer(nil)
 		log.SetOutput(io.MultiWriter(wr, os.Stdout))
