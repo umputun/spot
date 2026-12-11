@@ -204,7 +204,7 @@ gofmt -s -w $(find . -type f -name "*.go" -not -path "./vendor/*") && go generat
   - If unable to fix an issue with the current approach, report the problem and ask for guidance
   - Focus on minimal changes to address the specific issue at hand
   - Preserve the existing patterns and conventions of the codebase
-- If README.md updated, run `make prep-site` and `make man`. If a rebase conflicts in `spot.1`, resolve README first and rerun `make man`
+- If README.md updated, run `make prep-site` and `make man`. If a rebase conflicts in `spot.1`, resolve README first and rerun `make man`. `make prep-site` regenerates `site/docs-src/index.md` from `README.md` and copies the hand-written `site/docs/index.html` and `site/docs/llms.txt` into the site output; when changing a README install command, update any matching examples in those two files (#403)
 
 ## Spot-Specific Libraries
 
