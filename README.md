@@ -117,9 +117,10 @@ This method requires [Go](https://golang.org/) to be installed on your system.
 
 ```bash
 go install github.com/umputun/spot/cmd/spot@latest
-go install github.com/umputun/spot/cmd/spot-secrets@latest
-
+go install github.com/umputun/spot/cmd/secrets@latest
 ```
+
+_`go install` names the binary after its package directory, so the second command installs `secrets` into your Go bin directory. Rename it to `spot-secrets` if you want to run the commands in this documentation as written._
 
 </details>
 
@@ -1370,8 +1371,8 @@ Spot is an appealing choice for those seeking a lightweight, simple, and easy-to
 
 If you want to try the latest development version, you can install it directly from the master branch. There are two ways to do this:
 
-- **Using go get**: `go install github.com/umputun/spot/cmd/spot@master` and `go install github.com/umputun/spot/cmd/secrets@master`. Note that this will install the latest development version of spot and secrets, which may not be stable or fully tested.
-- **Using git**: `git clone github.com/umputun/spot` then `cd spot` and `make build`. This will install the latest development version of spot and secrets to `spot/.bin/spot` and `spot/.bin/sport-secrets`, respectively.
+- **Using go get**: `go install github.com/umputun/spot/cmd/spot@master` and `go install github.com/umputun/spot/cmd/secrets@master`. Note that this will install the latest development version of spot and secrets, which may not be stable or fully tested. The second command installs the binary as `secrets`; rename it to `spot-secrets` if you want to run the commands in this documentation as written.
+- **Using git**: `git clone github.com/umputun/spot` then `cd spot` and `make build`. This will install the latest development version of spot and secrets to `spot/.bin/spot` and `spot/.bin/spot-secrets`, respectively.
 
 **pls note that you need to have go 1.16+ installed on your machine.**     
 

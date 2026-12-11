@@ -12,9 +12,9 @@ Deployment and configuration management tool. Define playbooks with tasks, execu
 brew tap umputun/apps
 brew install umputun/apps/spot
 
-# go install
+# go install - the second command installs spot-secrets under the name "secrets"
 go install github.com/umputun/spot/cmd/spot@latest
-go install github.com/umputun/spot/cmd/spot-secrets@latest
+go install github.com/umputun/spot/cmd/secrets@latest
 
 # universal install script (Linux/macOS)
 curl -sSfL https://raw.githubusercontent.com/umputun/spot/master/install.sh | sudo sh
