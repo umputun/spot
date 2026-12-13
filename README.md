@@ -709,7 +709,7 @@ For single-line scripts, they are executed directly inside the shell with the op
 ```        
 this will be executed on the remote host(s) as: `/bin/sh -c 'export BAR="qux"; export FOO="bar"; ls -laR /tmp'`.
 
-Quotes in the command reach that shell as written, so `awk '{print $2}'` and `echo "it's"` need no extra escaping, and `echo '$HOME'` prints `$HOME`, unless `HOME` is set in `env` and Spot substitutes it. The same applies to single-line `cond` and `wait` commands. The output of `-v` and `--dbg` shows the quotes of such a command escaped, as they are sent to the host.
+Quotes in the command reach that shell as written, so `awk '{print $2}'` and `echo "it's"` need no extra escaping, and `echo '$HOME'` prints `$HOME`, unless `HOME` is set in `env` and Spot substitutes it. The same applies to single-line `cond` and `wait` commands. Spot's output shows the quotes of such a command escaped, as they are sent to the host.
 
 **Multi-line Script Execution**
 

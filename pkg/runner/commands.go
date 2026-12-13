@@ -151,7 +151,7 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 	// the output may carry setvar lines from any text the script prints, so only declared names are accepted
 	declared := make(map[string]bool)
 	for _, name := range slices.Concat(ec.cmd.ExportedNames(), ec.cmd.Register) {
-		declared[tmpl.apply(name)] = true // the script is templated as a whole, so it prints resolved names only
+		declared[tmpl.apply(name)] = true // setvar lines are templated with the script, so they have resolved names only
 	}
 	for _, line := range out {
 		if !isSetVarLine(line) { // the executor already filtered, this keeps the loop correct on its own
