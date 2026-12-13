@@ -1069,7 +1069,7 @@ Spot supports runtime variables that can be used in the playbook file. The follo
 - `{SPOT_TASK}`: The task name.
 - `{SPOT_ERROR}`: The error message, if any. Characters with a special meaning for the shell, such as quotes, `$` and `;`, are replaced with spaces. Always quote the variable: unquoted text splits into words, and a word starting with `-` becomes an option of the command.
 
-Variables can be used in the following places: `script`, `copy`, `sync`, `delete`, `wait` and `env`, for example:
+Variables can be used in the following places: `script`, `copy`, `sync`, `delete`, `wait`, `echo`, `line`, `cond` and `env`, for example:
 
 ```yaml
 tasks:
@@ -1374,7 +1374,7 @@ If you want to try the latest development version, you can install it directly f
 - **Using go get**: `go install github.com/umputun/spot/cmd/spot@master` and `go install github.com/umputun/spot/cmd/secrets@master`. Note that this will install the latest development version of spot and secrets, which may not be stable or fully tested. The second command installs the binary as `secrets`; rename it to `spot-secrets` if you want to run the commands in this documentation as written.
 - **Using git**: `git clone github.com/umputun/spot` then `cd spot` and `make build`. This will install the latest development version of spot and secrets to `spot/.bin/spot` and `spot/.bin/spot-secrets`, respectively.
 
-**pls note that you need to have go 1.16+ installed on your machine.**     
+**pls note that you need to have the Go version set in [go.mod](https://github.com/umputun/spot/blob/master/go.mod) or newer installed on your machine.**     
 
 
 ## Status

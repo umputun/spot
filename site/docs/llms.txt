@@ -504,7 +504,7 @@ Execute cleanup after task completes (regardless of success/failure).
 
 ### Runtime Variables (Spot-provided)
 
-Available in script, copy, sync, delete, wait, echo, env:
+Available in script, copy, sync, delete, wait, echo, line, cond, env:
 
 ```
 {SPOT_REMOTE_HOST}  - hostname:port (e.g., "server.example.com:22")
