@@ -725,7 +725,7 @@ commands:
       for i in {1..5}; do
         echo "Iteration $i"
       done
-      echo "All done! $FOO $BAR
+      echo "All done! $FOO $BAR"
     env: {FOO: bar, BAR: qux}
 ```
 
@@ -749,7 +749,7 @@ By using this approach, Spot enables users to write and execute more complex scr
 
 **Special Characters in Variables**
 
-When using variables that contain dollar signs (`$`), be aware that the shell will interpret them during execution. To preserve literal dollar signs (common in passwords, hashes, etc.), use single quotes when setting a variable in a script, and around a variable from the `env` section. Single quotes stop the shell only: text that names a Spot variable or an `env` key is still replaced.
+When using variables that contain dollar signs (`$`), be aware that the shell will interpret them during execution. To preserve literal dollar signs (common in passwords, hashes, etc.), use single quotes when setting a variable in a script, and around a variable from the `env` section. Single quotes stop the shell only: text that names a Spot variable or an `env` key is still replaced. An apostrophe in an `env` value ends the quotes, so keep such a value in [secrets](#secrets) and put the variable in double quotes.
 
 Examples:
 
@@ -771,7 +771,7 @@ commands:
     script: echo "Home is $HOME"  # $HOME expands normally
 ```
 
-In double quotes the shell expands the dollar signs of an `env` value. It does so in the environment variable itself too, so `printenv PASSWORD` prints a changed value here. [Secrets](#secrets) don't have this problem.
+In double quotes the shell expands the dollar signs of an `env` value. It does so in the environment variable itself too, so `printenv PASSWORD` prints a changed value here. Secrets don't have this problem.
 
 Users can also set any custom shebang for the script by adding `#!` at the beginning of the script. For example:
 

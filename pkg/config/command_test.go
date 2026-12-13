@@ -458,12 +458,35 @@ func TestCmd_stripTrailingComment(t *testing.T) {
 		{`echo a	# c`, `echo a	`},
 		{`echo "a # b" 'c # d' e#f # g`, `echo "a # b" 'c # d' e#f `},
 		{`echo a\`, `echo a\`},
+		{`printf "%s\n" "$(printf "build \"candidate #42\"")" # c`, `printf "%s\n" "$(printf "build \"candidate #42\"")" `},
+		{`V="$(printf %s "fix #5 done")"; echo "$V" # c`, `V="$(printf %s "fix #5 done")"; echo "$V" `},
+		{"echo \"`echo \"a # b\"`\" # c", "echo \"`echo \"a # b\"`\" "},
+		{`L="a #b"; echo ${L% #*} # c`, `L="a #b"; echo ${L% #*} `},
+		{`echo "${L:-"a # b"}" # c`, `echo "${L:-"a # b"}" `},
+		{`echo "${L:-don't}" # c`, `echo "${L:-don't}" `},
+		{`echo "${L:-${M:-don't (x #y}}" # c`, `echo "${L:-${M:-don't (x #y}}" `},
+		{`echo ${L:-(x} # c`, `echo ${L:-(x} `},
+		{`echo ${L:-'} #x'} # c`, `echo ${L:-'} #x'} `},
+		{`echo $'don\'t close #5' # c`, `echo $'don\'t close #5' `},
+		{`echo "cost $'5" # c`, `echo "cost $'5" `},
+		{`echo $(( (1 + 2) * 3 )) # c`, `echo $(( (1 + 2) * 3 )) `},
+		{`(echo "a # b") # c`, `(echo "a # b") `},
+		{`echo hi # on ${HOST} "$(x`, `echo hi `},
+		{`echo "$(echo a # b`, `echo "$(echo a # b`},
+		{`echo 'a # b`, `echo 'a # b`},
+		{`# c`, `# c`},
 	}
 	for _, tt := range tbl {
 		t.Run(tt.in, func(t *testing.T) {
 			assert.Equal(t, tt.want, (&Cmd{}).stripTrailingComment(tt.in))
 		})
 	}
+}
+
+func TestCmd_commentIsNotRendered(t *testing.T) {
+	cmd := &Cmd{Script: `echo ${A} "$(echo "b # c")" # on {HOSTS}`}
+	script, _ := cmd.GetScript(func(s string) string { return strings.ReplaceAll(s, "{HOSTS}", "h1\necho unexpected") })
+	assert.Equal(t, `/bin/sh -c 'echo ${A} "$(echo "b # c")"'`, script)
 }
 
 func TestCmd_oneCharacterCommand(t *testing.T) {

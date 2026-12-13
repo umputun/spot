@@ -200,21 +200,52 @@ func (cmd *Cmd) isShellName(s string) bool {
 }
 
 // stripTrailingComment removes a trailing shell comment from a single line. a '#' starts a comment only
-// at the beginning of a word and outside quotes, so ${VAR#prefix} and "fix #1" are preserved.
+// at the beginning of a word and outside quotes and substitutions, so ${VAR#prefix} and "fix #1" are preserved.
+// a line with unbalanced ones is left whole.
 // a backslash in single quotes is literal as in sh, so a \' there, which fish allows, is misread.
 func (cmd *Cmd) stripTrailingComment(s string) string {
-	var inSingle, inDouble, afterSpace bool
+	var closers []byte // what ends each open quote or substitution, the innermost is the last
+	var afterSpace bool
 	for i := 0; i < len(s); i++ {
 		wordStart := afterSpace
 		afterSpace = false
+		var closer byte
+		if len(closers) > 0 {
+			closer = closers[len(closers)-1]
+		}
+		quoted := bytes.HasSuffix(bytes.TrimRight(closers, "}"), []byte{'"'}) // ${...} inside "" is quoted too
+		dollar := s[i] == '$' && i+1 < len(s)
 		switch ch := s[i]; {
-		case ch == '\\' && !inSingle:
+		case ch == '\\':
 			i++
-		case ch == '\'' && !inDouble:
-			inSingle = !inSingle
-		case ch == '"' && !inSingle:
-			inDouble = !inDouble
-		case inSingle || inDouble:
+		case closer != 0 && ch == closer:
+			closers = closers[:len(closers)-1]
+		case closer == '\'':
+			continue
+		case ch == '`':
+			closers = append(closers, '`')
+		case dollar && s[i+1] == '(':
+			closers = append(closers, ')')
+			i++
+		case dollar && s[i+1] == '{':
+			closers = append(closers, '}')
+			i++
+		case ch == '"':
+			closers = append(closers, '"')
+		case quoted:
+			continue
+		case dollar && s[i+1] == '\'': // the only single quotes with escapes, as in $'don\'t'
+			closers = append(closers, '\'')
+			i++
+		case ch == '\'':
+			end := strings.IndexByte(s[i+1:], '\'')
+			if end < 0 {
+				return s
+			}
+			i += end + 1
+		case ch == '(' && closer != '}':
+			closers = append(closers, ')')
+		case closer != 0:
 			continue
 		case ch == ' ' || ch == '\t':
 			afterSpace = true
