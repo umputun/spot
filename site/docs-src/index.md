@@ -785,7 +785,7 @@ commands:
 
 ### Passing variables from one script command to another
 
-The spot allows passing variables from one command to another. This feature is especially useful when a command, often a script, sets a variable, and the subsequent command requires this variable. For instance, if one command creates a file and the file name is needed in another command. To pass these variables, a user must use the conventional shell's export directive in the initial script command. Subsequently, all variables exported in this initial command will be accessible in the following commands.
+The spot allows passing variables from one command to another. This feature is especially useful when a command, often a script, sets a variable, and the subsequent command requires this variable. For instance, if one command creates a file and the file name is needed in another command. To pass these variables, a user must use the conventional shell's export directive in the initial script command. Subsequently, the variables exported in this initial command will be accessible in the following commands. Each export has to be on its own line and set the value, like `export NAME=value`. Other forms, such as `export A=1 B=2` or `A=1` followed by `export A`, work inside the script, but the extra variables are not passed on.
 
 For example:
 

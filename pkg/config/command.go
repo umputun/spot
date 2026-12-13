@@ -310,18 +310,19 @@ func (cmd *Cmd) ExportedNames() (res []string) {
 
 // exportKeyWithQuote returns the export key and whether it was single-quoted
 func (cmd *Cmd) exportKeyWithQuote(line string) (key string, singleQuoted bool) {
-	trimmedLine := strings.TrimSpace(line)
-	if !strings.HasPrefix(trimmedLine, "export") {
+	expKey, found := strings.CutPrefix(strings.TrimSpace(line), "export")
+	if !found || strings.TrimLeft(expKey, " \t") == expKey { // "exportDir=/x" is a plain assignment
 		return "", false
 	}
-
-	expKey := strings.TrimPrefix(trimmedLine, "export")
 	expElems := strings.SplitN(expKey, "=", 2)
 	if len(expElems) != 2 {
 		return "", false
 	}
 
 	key = strings.TrimSpace(expElems[0])
+	if strings.ContainsAny(key, " \t") { // "export A B=1" or an option, "${A B}" would fail the script
+		return "", false
+	}
 	value := strings.TrimSpace(expElems[1])
 
 	// check if value was single-quoted (literal value preserved)
