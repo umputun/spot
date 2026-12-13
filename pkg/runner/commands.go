@@ -107,7 +107,7 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 
 	render := tmpl.applyScript
 	if ec.filledBy != nil {
-		render = asIs
+		render = func(s string) string { return s }
 	}
 	single, multiRdr := ec.cmd.GetScript(tmpl.exports(), render)
 	c, scr, teardown, err := ec.prepScript(ctx, tmpl, single, multiRdr)
@@ -920,58 +920,80 @@ type templater struct {
 var predefinedVars = []string{"SPOT_REMOTE_HOST", "SPOT_REMOTE_NAME", "SPOT_COMMAND", "SPOT_REMOTE_USER", "SPOT_TASK",
 	"SPOT_REMOTE_ADDR", "SPOT_REMOTE_PORT", "SPOT_ERROR"}
 
-// fillMode defines how values go into the text
+// shellNameRe matches a variable as the shell reads it, such as $NAME or ${NAME:-default}
+var shellNameRe = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
+
+// fillMode defines how variables are filled in
 type fillMode struct {
-	escape   func(string) string // escapes a value for the place it goes to
-	literal  bool                // the text is quoted later, so it needs no shell escapes or braces
-	exported bool                // the text runs after the exports, so the shell knows the names that refer to themselves
+	literal  bool // the text is quoted later, so it needs no shell escapes or braces
+	exported bool // the text runs after the exports, so the shell knows the names that refer to themselves
 }
 
 // part is a piece of text. name is set for a reference to a variable, with text as it is written, such as ${NAME}.
 type part struct{ text, name string }
 
-func asIs(s string) string { return s }
-
 // apply fills in variables in paths, names and other text that runs without the exports
 func (tm *templater) apply(inp string) string {
-	return tm.fill(inp, fillMode{escape: asIs})
+	return tm.fill(inp, fillMode{})
 }
 
 // applyLiteral is apply for text that is quoted later, so the "$" of a value captured in single quotes needs no escape
 func (tm *templater) applyLiteral(inp string) string {
-	return tm.fill(inp, fillMode{escape: asIs, literal: true})
+	return tm.fill(inp, fillMode{literal: true})
 }
 
 // applyScript is apply for a script that runs after the exports. a name with a value that refers to itself, such as
 // PATH="$PATH:/opt/bin", is left to the shell.
 func (tm *templater) applyScript(inp string) string {
-	return tm.fill(inp, fillMode{escape: asIs, exported: true})
+	return tm.fill(inp, fillMode{exported: true})
 }
 
 // exports returns the environment as NAME="value", ready for the shell
-func (tm *templater) exports() []string {
-	quote := func(s string) string {
-		res := strconv.Quote(s)
-		return res[1 : len(res)-1]
-	}
-	names, _ := tm.envOrder()
-	res := make([]string, 0, len(names))
-	for _, name := range names {
-		val := quote(tm.env[name])
-		if tm.configured(name) {
-			val = tm.fill(tm.env[name], fillMode{escape: quote, exported: true}, name)
-		} else if strings.Contains(val, "${") {
+func (tm *templater) exports() (res []string) {
+	vals := make(map[string]string, len(tm.env))
+	for _, name := range slices.Sorted(maps.Keys(tm.env)) {
+		vals[name] = strconv.Quote(tm.env[name])
+		switch {
+		case tm.configured(name):
+			vals[name] = tm.fill(vals[name], fillMode{exported: true}, name) // inserted text keeps its own quotes, as in a script
+		case strings.Contains(vals[name], "${"):
 			tm.fishErr = fmt.Sprintf("fish can't read ${ in the value of %s", name)
 		}
-		res = append(res, tm.apply(name)+`="`+val+`"`)
+	}
+	for _, name := range tm.exportOrder(vals) {
+		res = append(res, tm.apply(name)+"="+vals[name])
 	}
 	return res
 }
 
-// envOrder returns the names from env, sorted. a name with a value that refers to itself goes ahead of the values that
-// use it, as they get its name and not the value.
-// loop is the first chain of different names that refer to each other, such as "A -> B -> A".
-func (tm *templater) envOrder() (names []string, loop string) {
+// exportOrder returns the names from vals, the values ready for the shell, sorted. a name waits for the ones its value
+// has in it if they refer to themselves, as these are left to the shell, or if they are sorted ahead, such as DB1 in
+// ${DB1:-default}. names that wait for each other go sorted.
+func (tm *templater) exportOrder(vals map[string]string) (res []string) {
+	names := slices.Collect(maps.Keys(vals))
+	slices.SortFunc(names, func(a, b string) int { return strings.Compare(a+"=", b+"=") }) // DB="${DB1:-x}" goes after DB1
+
+	waits := make(map[string][]string, len(names))
+	for i, name := range names {
+		for _, m := range shellNameRe.FindAllStringSubmatch(vals[name], -1) {
+			if other := m[1]; other != name && (slices.Contains(names[:i], other) || slices.Contains(tm.refs(other), other)) {
+				waits[name] = append(waits[name], other)
+			}
+		}
+	}
+
+	for len(names) > 0 {
+		i := max(0, slices.IndexFunc(names, func(name string) bool {
+			return !slices.ContainsFunc(waits[name], func(other string) bool { return slices.Contains(names, other) })
+		}))
+		res = append(res, names[i])
+		names = slices.Delete(names, i, i+1)
+	}
+	return res
+}
+
+// envLoop returns the first chain of different names from env that refer to each other, such as "A -> B -> A"
+func (tm *templater) envLoop() (loop string) {
 	done := make(map[string]bool)
 	var visit func(name string, parents []string)
 	visit = func(name string, parents []string) {
@@ -984,37 +1006,41 @@ func (tm *templater) envOrder() (names []string, loop string) {
 		if done[name] {
 			return
 		}
-		refs := tm.refs(name)
-		for _, ref := range refs {
+		for _, ref := range tm.refs(name) {
 			visit(ref, append(parents, name))
 		}
 		done[name] = true
-		if slices.Contains(refs, name) {
-			names = append(names, name)
-		}
 	}
-	sorted := slices.Collect(maps.Keys(tm.env))
-	slices.SortFunc(sorted, func(a, b string) int { return strings.Compare(a+"=", b+"=") }) // DB="${DB1:-x}" goes after DB1
-	for _, name := range sorted {
+	for _, name := range slices.Sorted(maps.Keys(tm.env)) {
 		visit(name, nil)
-		if !slices.Contains(names, name) {
-			names = append(names, name)
-		}
 	}
-	return names, loop
+	return loop
 }
 
-// refs returns the names from env that the value of name refers to
+// refs returns the names from env that the value of name refers to, also through the task and command names
 func (tm *templater) refs(name string) (res []string) {
 	if !tm.configured(name) {
 		return nil
 	}
-	for _, p := range tm.split(tm.env[name]) {
-		if p.name != "" && !slices.Contains(predefinedVars, p.name) {
-			res = append(res, p.name)
+	var collect func(text string, parents []string)
+	collect = func(text string, parents []string) {
+		for _, p := range tm.split(text, parents) {
+			switch {
+			case p.name == "":
+			case tm.scanned(p.name) && !slices.Contains(parents, p.name):
+				collect(tm.predefined(p.name), append(parents, p.name))
+			case !slices.Contains(predefinedVars, p.name):
+				res = append(res, p.name)
+			}
 		}
 	}
+	collect(tm.env[name], []string{name})
 	return res
+}
+
+// scanned reports whether name is set by spot to a text from the playbook, which can have variables in it
+func (tm *templater) scanned(name string) bool {
+	return name == "SPOT_COMMAND" || name == "SPOT_TASK"
 }
 
 // configured reports whether name is a variable from env with a value set by the user, not by a command's output
@@ -1029,8 +1055,13 @@ func (tm *templater) fill(inp string, mode fillMode, parents ...string) string {
 	parts := tm.expand(inp, mode, parents)
 	for i, p := range parts {
 		if p.name != "" {
-			if mode.exported && strings.HasPrefix(p.text, "{") {
-				p.text = "$" + p.text // the shell doesn't read {NAME}
+			switch { // p.text can have another variable in the name
+			case strings.HasPrefix(p.text, "${") || mode.exported && strings.HasPrefix(p.text, "{"):
+				p.text = "${" + p.name + "}" // the shell doesn't read {NAME}
+			case strings.HasPrefix(p.text, "{"):
+				p.text = "{" + p.name + "}"
+			default:
+				p.text = "$" + p.name
 			}
 			if !mode.literal && p.text == "$"+p.name && i+1 < len(parts) && tm.startsWithNameChar(parts[i+1].text) {
 				p.text = "${" + p.name + "}" // or the next value becomes a part of the name
@@ -1044,46 +1075,41 @@ func (tm *templater) fill(inp string, mode fillMode, parents ...string) string {
 	return res.String()
 }
 
-// expand splits inp with its variables replaced, through any number of references. inserted text is not scanned again.
+// expand splits inp with its variables replaced, through any number of references. the values go in as they are, and
+// only the ones written in the playbook are looked at for more variables.
 // parents are the names being replaced already, a reference to one of them stays in the result.
 func (tm *templater) expand(inp string, mode fillMode, parents []string) (res []part) {
-	add := func(text string) {
-		if text != "" {
-			res = append(res, part{text: text})
-		}
-	}
-	for _, p := range tm.split(inp) {
+	for _, p := range tm.split(inp, parents) {
 		val, singleQuoted := strings.CutPrefix(tm.env[p.name], sqMarker)
 		switch {
-		case p.name == "" && len(parents) > 1:
-			add(p.text) // a value used in another one goes there as it goes into a script, with its quotes and "\$" kept
 		case p.name == "":
-			add(mode.escape(p.text))
+			res = append(res, p)
 		case p.name == "SPOT_ERROR" && len(parents) > 0:
 			// the error goes only to the text of on_error, not to the values from env
+		case slices.Contains(parents, p.name):
+			res = append(res, p)
+		case tm.scanned(p.name):
+			res = append(res, tm.expand(tm.predefined(p.name), mode, append(parents, p.name))...)
 		case slices.Contains(predefinedVars, p.name):
-			add(mode.escape(tm.predefined(p.name)))
-		case singleQuoted:
-			val = mode.escape(val)
-			if !mode.literal {
-				val = strings.ReplaceAll(val, "$", `\$`)
-			}
-			add(val)
-		case tm.captured[p.name]:
-			add(mode.escape(val))
-		case slices.Contains(parents, p.name) || mode.exported && slices.Contains(tm.refs(p.name), p.name):
+			res = append(res, part{text: tm.predefined(p.name)})
+		case singleQuoted && !mode.literal:
+			res = append(res, part{text: strings.ReplaceAll(val, "$", `\$`)})
+		case singleQuoted || tm.captured[p.name]:
+			res = append(res, part{text: val})
+		case mode.exported && slices.Contains(tm.refs(p.name), p.name):
 			res = append(res, p)
 		default:
 			res = append(res, tm.expand(val, mode, append(parents, p.name))...)
 		}
 	}
-	return res
+	return slices.DeleteFunc(res, func(p part) bool { return p.text == "" })
 }
 
-// split cuts inp into references to known names, written as $NAME, ${NAME} or {NAME}, and the text between them
-func (tm *templater) split(inp string) (res []part) {
+// split cuts inp into references to known names, written as $NAME, ${NAME} or {NAME}, and the text between them.
+// parents are used as in expand.
+func (tm *templater) split(inp string, parents []string) (res []part) {
 	names := slices.Concat(predefinedVars, slices.Sorted(maps.Keys(tm.env)))
-	reference := func(s string) (res part) {
+	plain := func(s string) (res part) {
 		for _, name := range names {
 			for _, ref := range []string{"${" + name + "}", "{" + name + "}", "$" + name} {
 				if !strings.HasPrefix(s, ref) || ref == "$"+name && tm.startsWithNameChar(s[len(ref):]) {
@@ -1097,18 +1123,62 @@ func (tm *templater) split(inp string) (res []part) {
 		return res
 	}
 
-	start := 0
-	for i := 0; i < len(inp); i++ {
+	refs := make([]part, len(inp))       // by position in inp
+	for i := len(inp) - 1; i >= 0; i-- { // from the end, as a composed name needs the references inside it
 		if inp[i] != '$' && inp[i] != '{' {
 			continue
 		}
-		if ref := reference(inp[i:]); ref.text != "" {
+		if refs[i] = plain(inp[i:]); refs[i].name == "" {
+			refs[i] = tm.composed(inp[i:], refs[i:], names, parents)
+		}
+	}
+
+	start := 0
+	for i := 0; i < len(inp); i++ {
+		if ref := refs[i]; ref.name != "" {
 			res = append(res, part{text: inp[start:i]}, ref)
 			start = i + len(ref.text)
 			i = start - 1
 		}
 	}
 	return append(res, part{text: inp[start:]})
+}
+
+// composed returns the reference at the start of inp if its name has other variables in it, such as
+// {DIR_{SPOT_REMOTE_NAME}}, and is one of names. refs are the references inside inp by position.
+func (tm *templater) composed(inp string, refs []part, names, parents []string) part {
+	braces, end := strings.HasPrefix(strings.TrimPrefix(inp, "$"), "{"), 1
+	if strings.HasPrefix(inp, "${") {
+		end = 2
+	}
+	var name strings.Builder
+	found := false
+	for end < len(inp) {
+		if refs[end].name != "" {
+			if !braces && slices.Contains(names, name.String()) {
+				break // $DIR_{A}{B} is DIR_{A} followed by B
+			}
+			for _, p := range tm.expand(refs[end].text, fillMode{}, parents) {
+				name.WriteString(p.text)
+			}
+			found = true
+			end += len(refs[end].text)
+			continue
+		}
+		if !tm.startsWithNameChar(inp[end:]) && (!braces || inp[end] != '.' && inp[end] != '-') {
+			break
+		}
+		name.WriteByte(inp[end])
+		end++
+	}
+	if braces {
+		found = found && strings.HasPrefix(inp[end:], "}")
+		end++
+	}
+	if !found || !slices.Contains(names, name.String()) {
+		return part{}
+	}
+	return part{text: inp[:end], name: name.String()}
 }
 
 func (tm *templater) startsWithNameChar(s string) bool {

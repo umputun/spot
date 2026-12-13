@@ -241,14 +241,26 @@ func Test_templaterOrder(t *testing.T) {
 		require.Equal(t, "FOO", tmpl.apply("${KEY}"))
 	}
 
+	tmpl.env = map[string]string{"CAP": "prod", "prod_DIR": "bad", "A": "x", "B": "Y", "AY": "bad", "D_Y": "d", "D_Yx": "dx"}
+	assert.Equal(t, "prod_DIR prod_DIR", tmpl.apply("${CAP}_DIR {CAP}_DIR"))
+	assert.Equal(t, "xY xY xY", tmpl.apply("$A$B $A{B} ${A}${B}"))
+	assert.Equal(t, "d dx d d/x dx $D_Yz", tmpl.apply("$D_$B $D_{B}x ${D_{B}} {D_$B}/x {D_{B}$A} $D_{B}z"))
+
+	assert.Equal(t, "dx dY dd", tmpl.apply("$D_{B}$A $D_$B{B} $D_{B}${D_{B}}"))
+
+	tmpl.env = map[string]string{"N30": "end"}
+	for i := range 30 {
+		tmpl.env[fmt.Sprintf("N%d", i)] = fmt.Sprintf("${N%d}", i+1)
+	}
+	assert.Equal(t, "end", tmpl.apply("${N0}"))
+
 	tmpl.env = map[string]string{"P": "$P$S", "S": "tail"}
 	assert.Equal(t, "${P}tail", tmpl.apply("$P"))
 	assert.Equal(t, "$Ptail", tmpl.applyLiteral("$P"))
 
 	tmpl.env = map[string]string{"A": "x$B", "B": "y{C}", "C": "$C$A", "D": "$A"}
 	for range 100 {
-		_, loop := tmpl.envOrder()
-		require.Equal(t, "A -> B -> C -> A", loop)
+		require.Equal(t, "A -> B -> C -> A", tmpl.envLoop())
 	}
 }
 

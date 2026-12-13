@@ -333,7 +333,7 @@ func (p *Process) execCommand(ctx context.Context, ec execCmd) (resp execCmdResp
 		}()
 	}
 
-	if _, loop := ec.templater().envOrder(); loop != "" {
+	if loop := ec.templater().envLoop(); loop != "" {
 		return resp, ec.errorFmt("env values refer to each other: %s", loop)
 	}
 
