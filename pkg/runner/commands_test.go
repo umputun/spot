@@ -1801,13 +1801,13 @@ func Test_execCmd_prepScriptRemovesPartialFile(t *testing.T) {
 	const limitEnv = "SPOT_TEST_FILE_LIMIT"
 	if os.Getenv(limitEnv) != "" {
 		ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"}}
-		_, _, _, err := ec.prepScript(t.Context(), "", strings.NewReader(strings.Repeat("echo test\n", 10000)))
+		_, _, _, err := ec.prepScript(t.Context(), "", strings.NewReader(strings.Repeat("echo test\n", 500000)))
 		require.ErrorContains(t, err, "can't copy script to temporary file")
 		return
 	}
 
 	dir := t.TempDir()
-	child := exec.Command("/bin/sh", "-c", `ulimit -f 1; exec "$0" -test.run '^Test_execCmd_prepScriptRemovesPartialFile$'`, os.Args[0])
+	child := exec.Command("/bin/sh", "-c", `ulimit -f 2048; exec "$0" -test.run '^Test_execCmd_prepScriptRemovesPartialFile$'`, os.Args[0])
 	child.Env = append(os.Environ(), limitEnv+"=1", "TMPDIR="+dir)
 	out, err := child.CombinedOutput()
 	require.NoError(t, err, string(out))
