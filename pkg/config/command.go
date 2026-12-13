@@ -320,7 +320,7 @@ func (cmd *Cmd) exportKeyWithQuote(line string) (key string, singleQuoted bool) 
 	}
 
 	key = strings.TrimSpace(expElems[0])
-	if strings.ContainsAny(key, " \t") { // "export A B=1" or an option, "${A B}" would fail the script
+	if strings.ContainsAny(key, " \t\"'\\") { // "export A B=1", an option or a quoted name, "${A B}" would fail the script
 		return "", false
 	}
 	value := strings.TrimSpace(expElems[1])
