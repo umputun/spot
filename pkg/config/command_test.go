@@ -564,6 +564,11 @@ func TestCmd_ExportedNames(t *testing.T) {
 		{name: "several with indent and quotes", script: "echo 1\n  export FOO='bar'\nexport BAR=\"x=y\"", expected: []string{"FOO", "BAR"}},
 		{name: "after shebang", script: "#!/bin/bash\nexport FOO=bar", expected: []string{"FOO"}},
 		{name: "templated name", script: "export VER_{SPOT_REMOTE_NAME}=1", expected: []string{"VER_{SPOT_REMOTE_NAME}"}},
+		{name: "value only for the second name", script: "export FOO BAR=1\nexport BAZ=2", expected: []string{"BAZ"}},
+		{name: "name that starts with export", script: "exportDir=/x\nexport DIR=/y", expected: []string{"DIR"}},
+		{name: "quoted name", script: "export \"FOO=1\"\nexport 'BAR'=2\nexport \"$k=$v\"\nexport \\BAZ=3\nexport QUX=4", expected: []string{"QUX"}},
+		{name: "variable in the name", script: "export CONFIG_$ENV_TYPE=1", expected: []string{"CONFIG_$ENV_TYPE"}},
+		{name: "option before the name", script: "export -- FOO=1\nexport\tBAR=2", expected: []string{"BAR"}},
 	}
 	for _, tt := range tbl {
 		t.Run(tt.name, func(t *testing.T) {

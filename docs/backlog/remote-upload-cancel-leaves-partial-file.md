@@ -20,7 +20,10 @@ destination. The mode is not the problem, since `sftpUpload` already sets the so
 destination. Replacing the entry instead of writing into it is: a file owned by another user gets
 the uploader as owner, a destination symlink is replaced rather than written through, hard links
 break, and the upload needs write permission on the directory rather than only on the file. It
-also has to fit the sudo staging path, which is why it is a change of its own. The same rewrite can close the mode window in
-`sftp-upload-widens-mode-before-narrowing-it.md`, by creating the temp file 0600 and setting the
-final mode before the rename. Surfaced by revmux reviewing the directory-source fix on branch
+also has to fit the sudo staging path, which is why it is a change of its own. The same rewrite would
+close most of what is left of the mode window. An existing 0644 file overwritten from a 0600 source stays readable
+by others until the copy ends. A new file is created with the server's default mode and narrowed to 0600 before
+the first write, so a reader that opens it between the two still sees what is written later. A temp file created
+0600, with the final mode set before the rename, covers the first case; the second needs the mode sent with
+the open request. Surfaced by revmux reviewing the directory-source fix on branch
 `forced-local-self-copy`.

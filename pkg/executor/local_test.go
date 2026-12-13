@@ -1154,13 +1154,97 @@ func TestLocal_SyncDeleteKeepsExcluded(t *testing.T) {
 
 	t.Run("dot pattern does not match the destination root", func(t *testing.T) {
 		srcDir, dstDir := t.TempDir(), t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, "app.conf"), []byte("x"), 0o600))
 		require.NoError(t, os.WriteFile(filepath.Join(dstDir, ".env"), []byte("x"), 0o600))
 		require.NoError(t, os.WriteFile(filepath.Join(dstDir, "stale.txt"), []byte("x"), 0o600))
 
 		_, err := l.Sync(context.Background(), srcDir, dstDir, &SyncOpts{Delete: true, Exclude: []string{".*"}})
 		require.NoError(t, err)
+		assert.FileExists(t, filepath.Join(dstDir, "app.conf"))
 		assert.FileExists(t, filepath.Join(dstDir, ".env"))
 		assert.NoFileExists(t, filepath.Join(dstDir, "stale.txt"))
+	})
+}
+
+func TestLocal_UnreadableSrcDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any directory")
+	}
+	setup := func(t *testing.T) (srcDir string) {
+		t.Helper()
+		srcDir = t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(srcDir, "app.conf"), []byte("x"), 0o600))
+		locked := filepath.Join(srcDir, "data")
+		require.NoError(t, os.Mkdir(locked, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+		return srcDir
+	}
+	l := &Local{}
+
+	t.Run("sync, excluded", func(t *testing.T) {
+		dstDir := t.TempDir()
+		copied, err := l.Sync(context.Background(), setup(t), dstDir, &SyncOpts{Exclude: []string{"data/*"}})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"app.conf"}, copied)
+		assert.NoDirExists(t, filepath.Join(dstDir, "data"))
+	})
+
+	t.Run("sync, not excluded", func(t *testing.T) {
+		_, err := l.Sync(context.Background(), setup(t), t.TempDir(), nil)
+		require.ErrorIs(t, err, os.ErrPermission)
+	})
+
+	t.Run("delete, excluded", func(t *testing.T) {
+		srcDir := setup(t)
+		require.NoError(t, l.Delete(context.Background(), srcDir, &DeleteOpts{Recursive: true, Exclude: []string{"data/*"}}))
+		assert.DirExists(t, filepath.Join(srcDir, "data"))
+		assert.NoFileExists(t, filepath.Join(srcDir, "app.conf"))
+	})
+
+	t.Run("delete, excluded by overlapping patterns", func(t *testing.T) {
+		srcDir := setup(t)
+		opts := &DeleteOpts{Recursive: true, Exclude: []string{"data/*", "*/keep"}}
+		require.NoError(t, l.Delete(context.Background(), srcDir, opts))
+		assert.DirExists(t, filepath.Join(srcDir, "data"))
+		assert.NoFileExists(t, filepath.Join(srcDir, "app.conf"))
+	})
+
+	t.Run("remote sync source, excluded", func(t *testing.T) {
+		props, err := (&Remote{}).getLocalFilesProperties(setup(t), []string{"data/*"})
+		require.NoError(t, err)
+		assert.Contains(t, props, "app.conf")
+		assert.True(t, props["data"].IsDir)
+	})
+}
+
+func TestLocal_SyncDeleteUnreadableDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any directory")
+	}
+	setup := func(t *testing.T) (srcDir, dstDir string) {
+		t.Helper()
+		srcDir, dstDir = t.TempDir(), t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dstDir, "stale.txt"), []byte("x"), 0o600))
+		locked := filepath.Join(dstDir, "data")
+		require.NoError(t, os.Mkdir(locked, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+		return srcDir, dstDir
+	}
+	l := &Local{}
+
+	t.Run("excluded", func(t *testing.T) {
+		srcDir, dstDir := setup(t)
+		_, err := l.Sync(context.Background(), srcDir, dstDir, &SyncOpts{Delete: true, Exclude: []string{"data/*"}})
+		require.NoError(t, err)
+		assert.DirExists(t, filepath.Join(dstDir, "data"))
+		assert.NoFileExists(t, filepath.Join(dstDir, "stale.txt"))
+	})
+
+	t.Run("not excluded", func(t *testing.T) {
+		srcDir, dstDir := setup(t)
+		_, err := l.Sync(context.Background(), srcDir, dstDir, &SyncOpts{Delete: true})
+		require.ErrorIs(t, err, os.ErrPermission)
+		assert.FileExists(t, filepath.Join(dstDir, "stale.txt"))
 	})
 }
 

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
 
+	"github.com/umputun/spot/internal/shellquote"
 	"github.com/umputun/spot/pkg/config/deepcopy"
 )
 
@@ -28,6 +30,14 @@ import (
 
 // remote commands use the directory unquoted in a shell and as is in sftp, so it has to mean the same in both
 var sshTempDirRe = regexp.MustCompile(`^/[\p{L}\p{M}\p{N}/._+@:-]*$`)
+
+// CheckTempDir returns an error if dir can't be used as a temporary directory of remote commands.
+func CheckTempDir(dir string) error {
+	if !sshTempDirRe.MatchString(dir) {
+		return fmt.Errorf("%q is not an absolute path of letters, digits and : / . _ - + @", dir)
+	}
+	return nil
+}
 
 // PlayBook defines the top-level config object
 type PlayBook struct {
@@ -582,17 +592,29 @@ func (p *PlayBook) TargetHosts(name string) ([]Destination, error) {
 // It is used to mask Secrets in logs. Escaped forms of the values are included too, for masking.
 func (p *PlayBook) AllSecretValues() []string {
 	res := make([]string, 0, len(p.secrets))
-	for _, v := range p.secrets {
-		res = append(res, v)
-		// commands carry secrets escaped (see getSecrets), and the --dbg "run ssh command %q" line in
-		// pkg/executor/remote.go quotes the command again
-		if esc := secretQuoter.Replace(v); esc != v {
-			quoted := strconv.Quote(esc)
-			res = append(res, esc, quoted[1:len(quoted)-1])
+	for _, secret := range p.secrets {
+		// sh, bash and dash join the lines with spaces in an unquoted "echo setvar NAME=${NAME}"
+		joined := strings.Join(strings.FieldsFunc(secret, func(r rune) bool { return strings.ContainsRune(" \t\n", r) }), " ")
+
+		// commands carry secrets escaped: in double quotes by getSecrets, in single quotes as a sudo password or a
+		// line command text. the --dbg "run ssh command %q" line in pkg/executor/remote.go quotes the command again
+		forms := make([]string, 0, 12)
+		for _, v := range []string{secret, joined, strings.TrimSpace(joined)} { // a captured variable is trimmed
+			forms = append(forms, v, secretQuoter.Replace(v), shellquote.Single(v), shellquote.SedReplacement(v))
+		}
+		for _, form := range forms {
+			stripped := strings.TrimRight(form, "\n") // what "$(...)" leaves of it
+			if stripped == "" {
+				continue
+			}
+			for _, f := range []string{form, stripped} {
+				quoted := strconv.Quote(f)
+				res = append(res, f, quoted[1:len(quoted)-1])
+			}
 		}
 	}
-	sort.Strings(res)
-	return res
+	slices.Sort(res)
+	return slices.Compact(res)
 }
 
 // Secret returns the value of the key from the secrets provider. It is read on demand, once per playbook,
@@ -751,8 +773,8 @@ func (p *PlayBook) loadInventory(loc string) (*InventoryData, error) {
 // Returns an error if any of these conditions are not met.
 func (p *PlayBook) checkConfig() error {
 
-	if dir := p.sshTempDir(); !sshTempDirRe.MatchString(dir) {
-		return fmt.Errorf("ssh_temp %q is not an absolute path of letters, digits and : / . _ - + @", dir)
+	if err := CheckTempDir(p.sshTempDir()); err != nil {
+		return fmt.Errorf("ssh_temp %w", err)
 	}
 
 	for _, t := range p.Tasks {

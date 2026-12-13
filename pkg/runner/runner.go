@@ -272,7 +272,7 @@ func (p *Process) runTaskOnHost(ctx context.Context, tsk *config.Task, hostAddr,
 		p.updateVars(exResp.vars, cmd, &activeTask)   // set variables from command output to all commands env in task
 		maps.Copy(resp.registered, exResp.registered) // store registered variables from command output
 		if exResp.verbose != "" && ec.verbose2 {
-			report(repHostAddr, repHostName, "%s", exResp.verbose)
+			report(repHostAddr, repHostName, "%s", p.scriptPreview(exResp.verbose))
 		}
 
 		// we don't want to print multiline script name in logs
@@ -295,6 +295,19 @@ func (p *Process) runTaskOnHost(ctx context.Context, tsk *config.Task, hostAddr,
 	}
 
 	return resp, nil
+}
+
+// scriptPreview masks the whole script first, as the line prefix would split a multi-line secret.
+func (p *Process) scriptPreview(script string) string {
+	header, body, _ := strings.Cut(p.Logs.Mask(script), "\n")
+	res := strings.Builder{}
+	res.WriteString(header + "\n")
+	for l := range strings.SplitSeq(body, "\n") {
+		if strings.TrimSpace(l) != "" {
+			res.WriteString(" + " + l + "\n")
+		}
+	}
+	return res.String()
 }
 
 // execCommand executes a single command on a target host.

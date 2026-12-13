@@ -1505,6 +1505,35 @@ func Test_makeRunnerWithoutKey(t *testing.T) {
 	}
 }
 
+func Test_makeRunnerChecksTempDir(t *testing.T) {
+	remoteTask := config.Task{Name: "t1", Commands: []config.Cmd{{Name: "c1", Script: "echo 1"}}}
+	localTask := config.Task{Name: "t2", Commands: []config.Cmd{{Name: "c2", Script: "echo 2", Options: config.CmdOptions{Local: true}}}}
+	tests := []struct {
+		name, temp string
+		local      bool
+		task       config.Task
+		wantErr    bool
+	}{
+		{name: "valid", temp: "/var/tmp/spot-1", task: remoteTask},
+		{name: "not set", task: remoteTask},
+		{name: "space", temp: "/tmp/Deploy Staging", task: remoteTask, wantErr: true},
+		{name: "home", temp: "~/tmp", task: remoteTask, wantErr: true},
+		{name: "local mode", temp: `C:\Temp Dir`, local: true, task: remoteTask},
+		{name: "local commands only", temp: `C:\Temp Dir`, task: localTask},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := options{SSHTempDir: tt.temp, Local: tt.local, SSHKey: "testdata/test_ssh_key"}
+			_, err := makeRunner(opts, &config.PlayBook{Tasks: []config.Task{tt.task}})
+			if tt.wantErr {
+				require.ErrorContains(t, err, fmt.Sprintf("--temp %q is not an absolute path", tt.temp))
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
 func Test_makeRunnerKnownHosts(t *testing.T) {
 	home := t.TempDir()
 	orig := userProvider

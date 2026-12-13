@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -147,4 +148,16 @@ func TestDry_RunLineOverScannerLimit(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, res, 1)
 	assert.Equal(t, cmd, res[0])
+}
+
+func TestDryUpload_MasksMultilineSecret(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "spot-script")
+	require.NoError(t, os.WriteFile(script, []byte("export PEM=\"line1\nline2\"\n\necho done\n"), 0o600))
+
+	var buf bytes.Buffer
+	logs := MakeLogs(true, true, []string{"line1\nline2"}).WithHost("host1.example.com", "host1")
+	logs.Out = logs.Out.WithWriter(&buf)
+	require.NoError(t, NewDry(logs).Upload(context.Background(), script, "remote/path/spot-script", nil))
+	prefix := "[host1 host1.example.com]  > "
+	assert.Equal(t, prefix+"export PEM=\"****\"\n"+prefix+"echo done\n", buf.String())
 }

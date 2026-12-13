@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"os"
@@ -180,15 +181,15 @@ func (ex *Remote) Download(ctx context.Context, remote, local string, opts *UpDo
 
 // Sync compares local and remote files and uploads unmatched files, recursively.
 func (ex *Remote) Sync(ctx context.Context, localDir, remoteDir string, opts *SyncOpts) ([]string, error) {
-	localFiles, err := ex.getLocalFilesProperties(localDir)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get local files properties for %s: %w", localDir, err)
-	}
-
 	excl := []string{}
 	if opts != nil {
 		excl = opts.Exclude
 	}
+	localFiles, err := ex.getLocalFilesProperties(localDir, excl)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get local files properties for %s: %w", localDir, err)
+	}
+
 	remoteFiles, err := ex.getRemoteFilesProperties(ctx, remoteDir, excl)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get remote files properties for %s: %w", remoteDir, err)
@@ -560,6 +561,7 @@ func (ex *Remote) sftpUpload(ctx context.Context, req sftpReq) error {
 		req.remoteFile = strings.TrimRight(req.remoteFile, "/") + "/" + filepath.Base(req.localFile)
 		remoteFi, err = sftpClient.Stat(req.remoteFile)
 	}
+	isNew := errors.Is(err, os.ErrNotExist)
 	mode := inpFi.Mode()
 	if req.chmodX {
 		mode |= 0o111
@@ -596,6 +598,12 @@ func (ex *Remote) sftpUpload(ctx context.Context, req sftpReq) error {
 			_ = remoteFh.Close()
 		}
 	}()
+
+	if isNew { // the server applies its own umask, which would let others read a private file during the copy
+		if err = remoteFh.Chmod(0o600); err != nil {
+			return fmt.Errorf("failed to restrict permissions on remote file %q: %v", req.remoteFile, err)
+		}
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -760,12 +768,17 @@ type fileProperties struct {
 	IsDir    bool
 }
 
-// getLocalFilesProperties returns map of file properties for all files in the local directory.
-func (ex *Remote) getLocalFilesProperties(dir string) (map[string]fileProperties, error) {
+// getLocalFilesProperties returns map of file properties for the files in the local directory, without the content of
+// excluded directories.
+func (ex *Remote) getLocalFilesProperties(dir string, excl []string) (map[string]fileProperties, error) {
 	fileProps := make(map[string]fileProperties)
 
 	// walk local directory and get file properties
-	err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
 		if err != nil {
 			return err
 		}
@@ -776,7 +789,11 @@ func (ex *Remote) getLocalFilesProperties(dir string) (map[string]fileProperties
 		if err != nil {
 			return fmt.Errorf("failed to get relative path: %w", err)
 		}
+		// an excluded directory keeps its entry, so sync doesn't delete a remote file of the same name
 		fileProps[relPath] = fileProperties{Size: info.Size(), Time: info.ModTime(), FileName: info.Name(), IsDir: info.IsDir()}
+		if info.IsDir() && relPath != "." && isExcluded(relPath, true, excl) {
+			return filepath.SkipDir
+		}
 		return nil
 	})
 

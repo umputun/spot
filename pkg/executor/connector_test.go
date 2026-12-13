@@ -162,6 +162,41 @@ func TestConnector_WithAgent(t *testing.T) {
 	})
 }
 
+func TestConnector_StalledAgent(t *testing.T) {
+	addr := startTestSSHServer(t, hostSigner(t, "ed25519"))
+	sock, err := net.Listen("unix", filepath.Join(t.TempDir(), "s.sock"))
+	require.NoError(t, err)
+	defer sock.Close()
+	t.Setenv("SSH_AUTH_SOCK", sock.Addr().String())
+
+	c, err := NewConnector("", 200*time.Millisecond, MakeLogs(false, false, nil))
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.Connect(t.Context(), addr, "h1", "test")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		require.ErrorContains(t, err, "i/o timeout")
+	case <-time.After(5 * time.Second):
+		t.Fatal("connect blocked on a stalled agent")
+	}
+}
+
+func TestConnector_SlowSign(t *testing.T) {
+	addr := startTestSSHServer(t, hostSigner(t, "ed25519"))
+	keyring := agent.NewKeyring()
+	require.NoError(t, keyring.Add(agent.AddedKey{PrivateKey: genEd25519(t)}))
+	serveTestAgent(t, slowSignAgent{Agent: keyring, delay: 500 * time.Millisecond})
+
+	c, err := NewConnector("", 200*time.Millisecond, MakeLogs(false, false, nil))
+	require.NoError(t, err)
+	sess, err := c.Connect(t.Context(), addr, "h1", "test")
+	require.NoError(t, err, "the timeout bounds listing the keys, not signing")
+	require.NoError(t, sess.Close())
+}
+
 func TestConnector_publicKey(t *testing.T) {
 	dir := t.TempDir()
 	key := genEd25519(t)
@@ -380,14 +415,29 @@ func writeKnownHosts(t *testing.T, lines ...string) (file string) {
 // startTestAgent serves an in-memory agent holding keys, in the given order, and points SSH_AUTH_SOCK at it.
 func startTestAgent(t *testing.T, keys ...ed25519.PrivateKey) {
 	t.Helper()
-	sock, err := net.Listen("unix", filepath.Join(t.TempDir(), "agent.sock"))
-	require.NoError(t, err)
-	t.Cleanup(func() { sock.Close() })
-
 	keyring := agent.NewKeyring()
 	for _, k := range keys {
 		require.NoError(t, keyring.Add(agent.AddedKey{PrivateKey: k}))
 	}
+	serveTestAgent(t, keyring)
+}
+
+type slowSignAgent struct {
+	agent.Agent
+	delay time.Duration
+}
+
+func (a slowSignAgent) Sign(key ssh.PublicKey, data []byte) (*ssh.Signature, error) {
+	time.Sleep(a.delay)
+	return a.Agent.Sign(key, data)
+}
+
+func serveTestAgent(t *testing.T, keyring agent.Agent) {
+	t.Helper()
+	sock, err := net.Listen("unix", filepath.Join(t.TempDir(), "agent.sock"))
+	require.NoError(t, err)
+	t.Cleanup(func() { sock.Close() })
+
 	go func() {
 		for {
 			c, err := sock.Accept()

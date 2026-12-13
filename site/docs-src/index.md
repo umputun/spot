@@ -140,7 +140,7 @@ Spot supports the following command-line options:
 - `--known-hosts`: Specifies a `known_hosts` file and makes Spot verify SSH host keys against it: a connection to a host that is not in the file, or that presents another key, fails. Not set by default, and then host keys are not verified. An empty or missing file path is an error, and the option is ignored with `--local`. Users can also set the environment variable `SPOT_KNOWN_HOSTS` to define the value. It is required by the [stash](#stash-secrets-provider) provider and by the [`secrets_file`](#secrets_file) command. The file has to hold the raw keys of the hosts: `@cert-authority` entries are not supported, and lines that can't be parsed are skipped. Leave out `@cert-authority` lines matching the hosts, as they can make a host with a valid key fail with a key mismatch.
 - `--forward-ssh-agent`: Enables forwarding of connections from an authentication agent. Defaults to `false`. Users can also set the environment variable `SPOT_FORWARD_SSH_AGENT` to define the value.
 - `--shell` - shell for remote ssh execution, default is `/bin/sh`. Users can also set the environment variable `SPOT_SHELL` to define the value.  
-- `--temp` - temporary directory for remote execution, default is `/tmp`. The directory must be writable by the SSH user. Users can also set the environment variable `SPOT_TEMP` to define the value.
+- `--temp` - temporary directory for remote execution, default is `/tmp`. The directory must be writable by the SSH user. For remote commands it has to be an absolute path without spaces or shell characters. Users can also set the environment variable `SPOT_TEMP` to define the value.
 - `-i`, `--inventory=`: Specifies the inventory file or URL to use for the task execution. Overrides the inventory file defined in the
   playbook file. Users can also set the environment variable `$SPOT_INVENTORY` to define the default inventory file path or url.
 - `-u`, `--user=`: Specifies the SSH user to use when connecting to remote hosts. Overrides the user defined in the playbook file .
@@ -416,7 +416,7 @@ Read more about YAML multiline string formatting on [yaml-multiline.info](https:
 
 #### `copy`
 
-Copies files between the local machine and remote host(s). The optional `direction` field controls the transfer direction: `push` (default) uploads files from local to remote, while `pull` downloads files from remote to local. When `direction` is not specified, it defaults to `push` for backward compatibility. If `mkdir` is set to `true` the command will create the destination directory if it doesn't exist, the same as `mkdir -p` in bash. The command also supports glob patterns in `src` field. For push, `dst` is a directory when it ends with `/`, is an existing directory, or `src` matches several files; otherwise the single file is written as `dst`.
+Copies files between the local machine and remote host(s). The optional `direction` field controls the transfer direction: `push` (default) uploads files from local to remote, while `pull` downloads files from remote to local. When `direction` is not specified, it defaults to `push` for backward compatibility. If `mkdir` is set to `true` the command will create the destination directory if it doesn't exist, the same as `mkdir -p` in bash. The command also supports glob patterns in `src` field. For push, `dst` is a directory when it ends with `/`, is an existing directory, or `src` matches several files; otherwise the single file is written as `dst`. With `sudo`, a push passes `dst` through the remote shell, so a space in it has to be escaped, like `dst: '/srv/my\ app/conf.yml'`. Without `sudo`, `dst` is used as it is, like `dst: "/srv/my app/conf.yml"`.
 
 Copy command performs a quick check to see if the file already exists on the destination with the same size and modification time,
 and skips the copy if it does. This option can be disabled by setting `force: true` flag. Another option is `exclude` which allows to specify a list of files to exclude to be copied. 
@@ -785,7 +785,7 @@ commands:
 
 ### Passing variables from one script command to another
 
-The spot allows passing variables from one command to another. This feature is especially useful when a command, often a script, sets a variable, and the subsequent command requires this variable. For instance, if one command creates a file and the file name is needed in another command. To pass these variables, a user must use the conventional shell's export directive in the initial script command. Subsequently, all variables exported in this initial command will be accessible in the following commands.
+The spot allows passing variables from one command to another. This feature is especially useful when a command, often a script, sets a variable, and the subsequent command requires this variable. For instance, if one command creates a file and the file name is needed in another command. To pass these variables, a user must use the conventional shell's export directive in the initial script command. Subsequently, the variables exported in this initial command will be accessible in the following commands. Each export has to be on its own line and set the value, like `export NAME=value`. Other forms, such as `export A=1 B=2`, `export "NAME=value"` or `A=1` followed by `export A`, work inside the script, but the extra variables are not passed on. A name held in a variable, like `export $name=value`, fails the command unless spot itself knows that variable and replaces it.
 
 For example:
 
@@ -1069,7 +1069,7 @@ Spot supports runtime variables that can be used in the playbook file. The follo
 - `{SPOT_TASK}`: The task name.
 - `{SPOT_ERROR}`: The error message, if any. Characters with a special meaning for the shell, such as quotes, `$` and `;`, are replaced with spaces. Always quote the variable: unquoted text splits into words, and a word starting with `-` becomes an option of the command.
 
-Variables can be used in the following places: `script`, `copy`, `sync`, `delete`, `wait` and `env`, for example:
+Variables can be used in the following places: `script`, `copy`, `sync`, `delete`, `wait`, `echo`, `line`, `cond` and `env`, for example:
 
 ```yaml
 tasks:
@@ -1374,7 +1374,7 @@ If you want to try the latest development version, you can install it directly f
 - **Using go get**: `go install github.com/umputun/spot/cmd/spot@master` and `go install github.com/umputun/spot/cmd/secrets@master`. Note that this will install the latest development version of spot and secrets, which may not be stable or fully tested. The second command installs the binary as `secrets`; rename it to `spot-secrets` if you want to run the commands in this documentation as written.
 - **Using git**: `git clone github.com/umputun/spot` then `cd spot` and `make build`. This will install the latest development version of spot and secrets to `spot/.bin/spot` and `spot/.bin/spot-secrets`, respectively.
 
-**pls note that you need to have go 1.16+ installed on your machine.**     
+**pls note that you need to have the Go version set in [go.mod](https://github.com/umputun/spot/blob/master/go.mod) or newer installed on your machine.**     
 
 
 ## Status

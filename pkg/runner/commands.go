@@ -19,12 +19,22 @@ import (
 	"strings"
 	"time"
 
+	"github.com/umputun/spot/internal/shellquote"
 	"github.com/umputun/spot/pkg/config"
 	"github.com/umputun/spot/pkg/executor"
 )
 
 // setVarPrefix marks a line the script emits to hand a variable back to the runner.
 const setVarPrefix = "setvar "
+
+// sqMarker starts a variable's value that the script set in single quotes, so its "$" is literal.
+const sqMarker = "__SQ__:"
+
+// shellProtectedRe matches the parts of a path where a space is not a separator: an escaped character, a quoted
+// string (with "\'" inside for fish) and a command substitution, which can hold another one and which fish writes
+// without "$". an unquoted ${NAME:-a b} can split.
+var shellProtectedRe = regexp.MustCompile(
+	`\\.|'(?:\\'|[^'])*'|"(?:\\.|[^"\\])*"|\((?:[^()]|\([^()]*\))*\)|` + "`[^`]*`")
 
 // isSetVarLine reports whether a script output line carries such a variable. It is both the
 // executor's line filter and the parse loop's guard, so the two cannot drift apart.
@@ -175,7 +185,7 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 
 		// for single-quoted values, add a marker prefix
 		if singleQuoted {
-			val = "__SQ__:" + val
+			val = sqMarker + val
 		}
 		resp.vars[key] = val
 
@@ -251,12 +261,17 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 		return resp, nil
 	}
 
+	// dst goes unquoted into mv and mkdir, so the shell can expand ~ and variables in it. it would also split dst on
+	// a space, and mv could report success with the files in another place
+	if strings.ContainsAny(shellProtectedRe.ReplaceAllString(strings.TrimSpace(dst), ""), " \t\n") {
+		return resp, ec.errorFmt("can't copy %s to %s with sudo: escape the space in destination %q with a backslash", src, ec.hostAddr, dst)
+	}
+
 	// if sudo is set, we need to upload the file to a temporary directory and move it to the final destination
 	tmpRemoteDir := ec.uniqueTmp(tmpRemoteDirPrefix)
 	resp.details = fmt.Sprintf(" {copy: %s -> %s, sudo: true}", src, dst)
 	// not using filepath.Join because we want to keep the linux slash, see https://github.com/umputun/spot/issues/144
-	tmpDest := tmpRemoteDir + "/" + filepath.Base(dst)
-	mvSrc := tmpDest
+	tmpDest := tmpRemoteDir + "/files"        // a fixed name, as dst may end with "." or ".." or be the root
 	isGlob := strings.ContainsAny(src, "*?[") // the same patterns Upload expands with filepath.Glob
 	name := filepath.Base(src)
 	if matches, e := filepath.Glob(src); e == nil && len(matches) == 1 { // glob also resolves a "\" escape on unix
@@ -267,7 +282,6 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 		// a single file is staged under its own name, so mv puts it into dst when dst is a directory and renames
 		// it otherwise, like cp would. the name comes from the local disk, so it is quoted for the remote shell
 		tmpDest = tmpRemoteDir + "/" + name
-		mvSrc = "'" + singleQuoted(tmpDest) + "'"
 	}
 
 	// upload to a temporary directory with mkdir
@@ -284,19 +298,19 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 
 	if ec.cmd.Copy.ChmodX {
 		// chmod the staged files, not dst: dst may be the directory they land in, and mv keeps their mode
-		chmodCmd := fmt.Sprintf("chmod -R +x '%s'", singleQuoted(tmpDest))
+		chmodCmd := fmt.Sprintf("chmod -R +x '%s'", shellquote.Single(tmpDest))
 		if _, err := ec.exec.Run(ctx, chmodCmd, discardOutput); err != nil {
 			return resp, ec.errorFmt("can't chmod +x file on %s: %w", ec.hostAddr, err)
 		}
 	}
 
-	mvCmd := fmt.Sprintf("mv -f %s %s", mvSrc, dst) // move a single file
-	if isGlob && !strings.HasSuffix(tmpDest, "/") {
+	mvCmd := fmt.Sprintf("mv -f '%s' %s", shellquote.Single(tmpDest), dst)
+	if isGlob {
 		// a shell * would skip the dotfiles the glob matched, so find passes every staged file; sh -c puts dst
 		// last without relying on GNU mv -t. busybox find reports only the last -exec + batch, so rmdir is
 		// what fails the copy when any file was left unmoved
 		mvCmd = fmt.Sprintf("mkdir -p %s\nfind '%s' -mindepth 1 -maxdepth 1 -exec sh -c 'mv -f -- \"$@\" \"$0\"' %s '{}' +\nrmdir '%s'",
-			dst, singleQuoted(tmpDest), dst, singleQuoted(tmpDest))
+			dst, shellquote.Single(tmpDest), dst, shellquote.Single(tmpDest))
 	}
 	if ec.cmd.Copy.Mkdir {
 		mvCmd = fmt.Sprintf("mkdir -p %s\n%s", filepath.Dir(dst), mvCmd) // create directory before moving
@@ -565,10 +579,7 @@ func (ec *execCmd) Wait(ctx context.Context) (resp execCmdResp, err error) {
 	resp.details = fmt.Sprintf(" {wait: %s, timeout: %v, duration: %v}",
 		c, timeout.Truncate(100*time.Millisecond), duration.Truncate(100*time.Millisecond))
 
-	waitCmd := c // single line wait already has sh -c
-	if single == "" {
-		waitCmd = fmt.Sprintf("%s -c %q", ec.shell(), c) // run wait script in a shell
-	}
+	waitCmd := c // both forms prepScript returns already start with "<shell> -c"
 	if ec.cmd.Options.Sudo {
 		resp.details = fmt.Sprintf(" {wait: %s, timeout: %v, duration: %v, sudo: true}",
 			c, timeout.Truncate(100*time.Millisecond), duration.Truncate(100*time.Millisecond))
@@ -628,12 +639,6 @@ func (ec *execCmd) Echo(ctx context.Context) (resp execCmdResp, err error) {
 	return resp, nil
 }
 
-// singleQuoted escapes s for use inside a single-quoted shell string. quotes and backslashes
-// are written outside the quotes, as fish treats \\ and \' as escapes even inside them.
-func singleQuoted(s string) string {
-	return strings.NewReplacer(`'`, `'\''`, `\`, `'\\'`).Replace(s)
-}
-
 // Line modifies file content by operating on lines that match a regex pattern.
 // It supports three operations: delete lines, replace lines, or append a line if pattern not found.
 func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
@@ -662,7 +667,7 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 	// match and file are regex and path, where "\$" is the right spelling
 	literalEnv := make(map[string]string, len(ec.cmd.Environment))
 	for k, v := range ec.cmd.Environment {
-		literalEnv[k] = strings.TrimPrefix(v, "__SQ__:")
+		literalEnv[k] = strings.TrimPrefix(v, sqMarker)
 	}
 	literalTmpl := tmpl
 	literalTmpl.env = literalEnv
@@ -677,7 +682,7 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 	case ec.cmd.Line.Delete:
 		operation = "delete"
 		// use sed to delete lines matching the pattern
-		operationCmd = fmt.Sprintf("sed -i '\\|%s|d' %s", singleQuoted(match), file)
+		operationCmd = fmt.Sprintf("sed -i '\\|%s|d' %s", shellquote.Single(match), file)
 
 	case replace != "":
 		operation = "replace"
@@ -692,14 +697,12 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 		if body == sedMatch || (len(body)-len(strings.TrimRight(body, `\`)))%2 == 1 {
 			sedMatch += ".*$"
 		}
-		// the replacement is literal text: escape what sed treats specially, then the quote
-		sedReplace := strings.NewReplacer(`\`, `\\`, "&", `\&`, "|", `\|`).Replace(replace)
-		operationCmd = fmt.Sprintf("sed -i 's|%s|%s|' %s", singleQuoted(sedMatch), singleQuoted(sedReplace), file)
+		operationCmd = fmt.Sprintf("sed -i 's|%s|%s|' %s", shellquote.Single(sedMatch), shellquote.SedReplacement(replace), file)
 
 	case appendLine != "":
 		operation = "append"
 		// first check if the pattern exists in the file
-		checkCmd := fmt.Sprintf("grep -q -e '%s' %s", singleQuoted(match), file)
+		checkCmd := fmt.Sprintf("grep -q -e '%s' %s", shellquote.Single(match), file)
 		checkCmd = ec.wrapWithSudo(checkCmd)
 		if _, err := ec.exec.Run(ctx, checkCmd, discardOutput); err == nil {
 			// pattern found, skip
@@ -716,9 +719,14 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 			sep = `\n`
 		}
 		if ec.cmd.Options.Sudo {
-			operationCmd = fmt.Sprintf("printf '%s%%s\\n' '%s' | sudo tee -a %s > /dev/null", sep, singleQuoted(appendLine), file)
+			operationCmd = fmt.Sprintf("printf '%s%%s\\n' '%s' | sudo tee -a %s > /dev/null", sep, shellquote.Single(appendLine), file)
+			if ec.sudoPassword() != "" {
+				// stdin of tee is the text, so sudo takes the password in a call of its own and tee uses the cached
+				// credentials. ";" keeps tee running where it needs no password and the given one is wrong
+				operationCmd = ec.wrapWithSudo("-v") + "; " + operationCmd
+			}
 		} else {
-			operationCmd = fmt.Sprintf("printf '%s%%s\\n' '%s' | tee -a %s > /dev/null", sep, singleQuoted(appendLine), file)
+			operationCmd = fmt.Sprintf("printf '%s%%s\\n' '%s' | tee -a %s > /dev/null", sep, shellquote.Single(appendLine), file)
 		}
 
 	default:
@@ -811,9 +819,6 @@ func (ec *execCmd) checkCondition(ctx context.Context) (bool, error) {
 	}()
 
 	if ec.cmd.Options.Sudo { // command's sudo also applies to condition script
-		if single == "" { // single line condition already has sh -c
-			c = fmt.Sprintf("%s -c %q", ec.shell(), c)
-		}
 		c = ec.wrapWithSudo(c)
 	}
 
@@ -859,13 +864,7 @@ func (ec *execCmd) prepScript(ctx context.Context, s string, r io.Reader) (cmd, 
 	}
 	rdr := bytes.NewBuffer([]byte(tmpl.apply(buf.String())))
 
-	// prepare scr(ipt) for reporting
-	for l := range strings.SplitSeq(rdr.String(), "\n") {
-		if strings.TrimSpace(l) == "" {
-			continue
-		}
-		scr += fmt.Sprintf(" + %s\n", l)
-	}
+	scr = rdr.String()
 
 	// make a temporary file and copy the script to it
 	tmp, err := os.CreateTemp("", "spot-script")
@@ -972,11 +971,8 @@ func (tm *templater) apply(inp string) string {
 	}
 
 	for k, v := range tm.env {
-		actualValue := v
-		// check if this value was originally single-quoted
-		if strings.HasPrefix(v, "__SQ__:") {
-			// remove the marker and escape dollar signs
-			actualValue = v[7:] // skip "__SQ__:"
+		actualValue, singleQuoted := strings.CutPrefix(v, sqMarker)
+		if singleQuoted {
 			// single quotes prevented expansion, so we need to escape $ to preserve literal values
 			actualValue = strings.ReplaceAll(actualValue, "$", "\\$")
 		}
@@ -1033,22 +1029,21 @@ func (ec *execCmd) wrapWithSudo(cmd string) string {
 	if !ec.cmd.Options.Sudo {
 		return cmd
 	}
-
-	if ec.cmd.Options.SudoPassword != "" && ec.cmd.Secrets != nil {
-		password, ok := ec.cmd.Secrets[ec.cmd.Options.SudoPassword]
-		if ok && password != "" {
-			// escape single quotes in password to prevent shell injection
-			// in bash, ' is escaped as '\'' inside single quotes
-			escapedPassword := strings.ReplaceAll(password, "'", "'\\''")
-			// use printf to pipe password to sudo -S
-			// note: password will be briefly visible in process list on remote host
-			return fmt.Sprintf("printf '%%s\\n' '%s' | sudo -S %s", escapedPassword, cmd)
-		}
-		if !ok {
-			log.Printf("[WARN] sudo_password refers to missing secret key: %s", ec.cmd.Options.SudoPassword)
-		}
+	if password := ec.sudoPassword(); password != "" {
+		// note: password will be briefly visible in process list on remote host
+		return fmt.Sprintf("printf '%%s\\n' '%s' | sudo -S %s", shellquote.Single(password), cmd)
 	}
-
 	// fallback to passwordless sudo
 	return fmt.Sprintf("sudo %s", cmd)
+}
+
+func (ec *execCmd) sudoPassword() string {
+	if ec.cmd.Options.SudoPassword == "" || ec.cmd.Secrets == nil {
+		return ""
+	}
+	password, ok := ec.cmd.Secrets[ec.cmd.Options.SudoPassword]
+	if !ok {
+		log.Printf("[WARN] sudo_password refers to missing secret key: %s", ec.cmd.Options.SudoPassword)
+	}
+	return password
 }

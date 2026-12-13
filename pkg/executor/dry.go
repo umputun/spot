@@ -47,7 +47,7 @@ func (ex *Dry) Upload(_ context.Context, local, remote string, opts *UpDownOpts)
 		if err != nil {
 			return err
 		}
-		for _, line := range splitOutputLines(string(content)) {
+		for _, line := range splitOutputLines(ex.logs.Mask(string(content))) {
 			ex.logs.Out.Write([]byte(line)) // nolint
 		}
 	}

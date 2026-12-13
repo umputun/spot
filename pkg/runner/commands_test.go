@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/umputun/spot/internal/shellquote"
 	"github.com/umputun/spot/pkg/config"
 	cmocks "github.com/umputun/spot/pkg/config/mocks"
 	"github.com/umputun/spot/pkg/executor"
@@ -140,7 +142,7 @@ func Test_templaterApply(t *testing.T) {
 				hostAddr: "example.com",
 				command:  "echo",
 				task:     &config.Task{Name: "task1", User: "user"},
-				env:      map[string]string{"BCRYPT_PASSWORD": "__SQ__:$2a$14$G.j2F3fm9wluTougUU52sOzePOvvpujjRrCoVp5qWVZ6qRJh58ISC"},
+				env:      map[string]string{"BCRYPT_PASSWORD": sqMarker + "$2a$14$G.j2F3fm9wluTougUU52sOzePOvvpujjRrCoVp5qWVZ6qRJh58ISC"},
 			},
 			expected: "Password: \\$2a\\$14\\$G.j2F3fm9wluTougUU52sOzePOvvpujjRrCoVp5qWVZ6qRJh58ISC",
 		},
@@ -151,7 +153,7 @@ func Test_templaterApply(t *testing.T) {
 				hostAddr: "example.com",
 				command:  "echo",
 				task:     &config.Task{Name: "task1", User: "user"},
-				env:      map[string]string{"NORMAL": "normal value", "QUOTED": "__SQ__:$special$value"},
+				env:      map[string]string{"NORMAL": "normal value", "QUOTED": sqMarker + "$special$value"},
 			},
 			expected: "normal value and \\$special\\$value",
 		},
@@ -539,7 +541,7 @@ func Test_execCmd(t *testing.T) {
 	})
 
 	t.Run("copy glob with sudo", func(t *testing.T) {
-		defer sess.Run(ctx, "sudo rm -rf /srv/sg-1 /srv/sg-2 /srv/sg-3 /srv/sg-4 /srv/sg-5 /srv/sg-6 /srv/sg-7 /srv/sg-8 spot-pwned", nil)
+		defer sess.Run(ctx, "sudo rm -rf /srv/sg-1 /srv/sg-2 /srv/sg-3 /srv/sg-4 /srv/sg-5 /srv/sg-6 /srv/sg-7 /srv/sg-8 *.sg9 /*.sg10 spot-pwned", nil)
 		tbl := []struct {
 			name, pattern, dst, prep, listDir, wantErr string
 			files, want                                []string
@@ -560,6 +562,10 @@ func Test_execCmd(t *testing.T) {
 				listDir: "/srv/sg-6/new", files: []string{".env", "xenv"}, want: []string{".env", "xenv"}},
 			{name: "multiple question matches with a dotfile into new dir", pattern: "?env", dst: "/srv/sg-7/new", prep: "sudo mkdir -p /srv/sg-7",
 				listDir: "/srv/sg-7/new", files: []string{".env", "xenv"}, want: []string{".env", "xenv"}},
+			{name: "multiple matches into the home directory as ./", pattern: "*.sg9", dst: "./",
+				listDir: "a.sg9 b.sg9", files: []string{"a.sg9", "b.sg9"}, want: []string{"a.sg9", "b.sg9"}},
+			{name: "multiple matches into the root directory", pattern: "*.sg10", dst: "/",
+				listDir: "/a.sg10 /b.sg10", files: []string{"a.sg10", "b.sg10"}, want: []string{"/a.sg10", "/b.sg10"}},
 			{name: "multiple matches with a failed move", pattern: "*.yml", dst: "/srv/sg-8", prep: "sudo mkdir -p /srv/sg-8/a.yml/keep",
 				files: []string{"a.yml", "b.yml"}, wantErr: "can't move file"},
 		}
@@ -569,7 +575,7 @@ func Test_execCmd(t *testing.T) {
 				for _, f := range tt.files {
 					require.NoError(t, os.WriteFile(filepath.Join(dir, f), []byte("content of "+f), 0o600))
 				}
-				_, err := sess.Run(ctx, tt.prep, nil)
+				_, err := sess.Run(ctx, cmp.Or(tt.prep, "true"), nil)
 				require.NoError(t, err)
 
 				ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{
@@ -587,8 +593,56 @@ func Test_execCmd(t *testing.T) {
 				assert.ElementsMatch(t, tt.want, out)
 			})
 		}
-		_, err := sess.Run(ctx, "test ! -e spot-pwned", nil)
+		out, err := sess.Run(ctx, "ls -1dA /.spot-* 2>/dev/null || true", nil)
+		require.NoError(t, err)
+		assert.Empty(t, out, "no staging directory in the root")
+		_, err = sess.Run(ctx, "test ! -e spot-pwned", nil)
 		assert.NoError(t, err, "a matched file name must not run as a command")
+	})
+
+	t.Run("copy with sudo and a space in dst", func(t *testing.T) {
+		defer sess.Run(ctx, "sudo rm -rf /srv/sp /srv/b", nil)
+		dir := t.TempDir()
+		for _, f := range []string{"a.txt", "b.txt"} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, f), []byte(f), 0o600))
+		}
+		tbl := []struct {
+			name, src, dst string
+			refused        bool
+		}{
+			{name: "single file", src: "a.txt", dst: "/srv/sp/a b/one", refused: true},
+			{name: "several files", src: "*.txt", dst: "/srv/sp/a b", refused: true},
+			{name: "space with a variable", src: "a.txt", dst: "$HOME/a b", refused: true},
+			{name: "space after a braced variable", src: "*.txt", dst: "${HOME}/a b/", refused: true},
+			{name: "space in a default value", src: "*.txt", dst: "${NOPE:-/srv/sp/a b}", refused: true},
+			{name: "space after an escaped one", src: "*.txt", dst: `/srv/sp/a\ b/c d/`, refused: true},
+			{name: "space after a quoted part", src: "*.txt", dst: `"/srv/sp"/a b/`, refused: true},
+			{name: "escaped, single file", src: "a.txt", dst: `/srv/sp/a\ b/one`},
+			{name: "escaped, several files", src: "*.txt", dst: `/srv/sp/c\ d`},
+			{name: "quoted", src: "a.txt", dst: `"/srv/sp/a b/two"`},
+			{name: "spaces around", src: "a.txt", dst: " /srv/sp/three "},
+			{name: "space in a quoted default value", src: "a.txt", dst: `${NOPE:-"/srv/sp/a b/three"}`},
+			{name: "space inside a substitution", src: "a.txt", dst: "/srv/sp/$(echo four)${NOPE:-a}"},
+			{name: "nested substitution", src: "a.txt", dst: "/srv/sp/$(basename $(echo x/five.d) .d)"},
+			{name: "escaped apostrophe", src: "a.txt", dst: `'/srv/sp/a b/o'\''s six'`},
+		}
+		_, err := sess.Run(ctx, `sudo mkdir -p "/srv/sp/a b"`, nil)
+		require.NoError(t, err)
+		for _, tt := range tbl {
+			t.Run(tt.name, func(t *testing.T) {
+				ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Options: config.CmdOptions{Sudo: true},
+					Copy: config.CopyInternal{Source: filepath.Join(dir, tt.src), Dest: tt.dst, Direction: "push"}}}
+				_, err := ec.Copy(ctx)
+				if tt.refused {
+					require.ErrorContains(t, err, "escape the space")
+					return
+				}
+				require.NoError(t, err)
+			})
+		}
+		out, err := sess.Run(ctx, "sudo find /srv/sp /srv/b -type f 2>/dev/null | sort", nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"/srv/sp/a b/o's six", "/srv/sp/a b/one", "/srv/sp/a b/three", "/srv/sp/a b/two", "/srv/sp/c d/a.txt", "/srv/sp/c d/b.txt", "/srv/sp/five", "/srv/sp/foura", "/srv/sp/three"}, out)
 	})
 
 	t.Run("wait done with sudo", func(t *testing.T) {
@@ -857,6 +911,22 @@ func Test_execCmd(t *testing.T) {
 		assert.Equal(t, " {script: /bin/sh -c 'echo condition true', sudo: true}", resp.details)
 	})
 
+	t.Run("multiline condition, sudo only", func(t *testing.T) {
+		for _, tt := range []struct {
+			sudo bool
+			want string
+		}{
+			{sudo: false, want: " {skip: test}"},
+			{sudo: true, want: " {script: /bin/sh -c 'echo condition true', sudo: true}"},
+		} {
+			ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Condition: "true\ntest -r /etc/shadow",
+				Script: "echo condition true", Name: "test", Options: config.CmdOptions{Sudo: tt.sudo}}}
+			resp, err := ec.Script(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, resp.details)
+		}
+	})
+
 	t.Run("condition true inverted", func(t *testing.T) {
 		_, err := sess.Run(ctx, "sudo touch /srv/test.condition", nil)
 		require.NoError(t, err)
@@ -1112,23 +1182,6 @@ func Test_execEcho(t *testing.T) {
 	})
 }
 
-func Test_singleQuotedReachesShellUnchanged(t *testing.T) {
-	values := []string{`location ~ \.php$ {`, `it's \1`, `C:\\dir`, `a\'b`, `end\`}
-	for _, shell := range []string{"sh", "bash", "dash", "zsh", "fish"} {
-		t.Run(shell, func(t *testing.T) {
-			path, err := exec.LookPath(shell)
-			if err != nil {
-				t.Skipf("%s is not installed", shell)
-			}
-			for _, v := range values {
-				out, err := exec.Command(path, "-c", fmt.Sprintf("printf %%s '%s'", singleQuoted(v))).Output()
-				require.NoError(t, err)
-				assert.Equal(t, v, string(out))
-			}
-		})
-	}
-}
-
 func Test_execLine(t *testing.T) {
 	testingHostAndPort, teardown := startTestContainer(t)
 	defer teardown()
@@ -1224,7 +1277,7 @@ func Test_execLine(t *testing.T) {
 		defer sess.Run(ctx, fmt.Sprintf("rm -f %s", testFile), nil)
 
 		// a script's export HASH='$2a$14$abc' reaches the command env with the single-quote marker
-		env := map[string]string{"HASH": "__SQ__:$2a$14$abc"}
+		env := map[string]string{"HASH": sqMarker + "$2a$14$abc"}
 		replace := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Name: "replace", Environment: env,
 			Line: config.LineInternal{File: testFile, Match: "^admin:", Replace: "admin:$HASH"}}}
 		_, err = replace.Line(ctx)
@@ -1601,6 +1654,46 @@ func Test_execLine(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"existing-key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 testkey@example.com"}, out)
 	})
+
+	t.Run("line command append with sudo and a password", func(t *testing.T) {
+		const password = `pa'ss\`
+		testFile := "/srv/test_line_append_password"
+		_, err := sess.Run(ctx, fmt.Sprintf("printf 'first' | sudo tee %s > /dev/null && sudo chmod 600 %s", testFile, testFile), nil)
+		require.NoError(t, err)
+		_, err = sess.Run(ctx, fmt.Sprintf("printf '%%s\\n' 'test:%s' | sudo chpasswd && sudo sed -i 's/NOPASSWD: //' /etc/sudoers",
+			shellquote.Single(password)), nil)
+		require.NoError(t, err)
+		_, err = sess.Run(ctx, "sudo -n true", nil)
+		require.Error(t, err, "sudo should ask for a password")
+
+		options := config.CmdOptions{Sudo: true, SudoPassword: "PW", Secrets: []string{"PW"}}
+		secrets := map[string]string{"PW": password}
+		lines := []string{`it's "quoted" $HOME \n`, "-n"}
+		for _, line := range lines {
+			ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Name: "append", Options: options, Secrets: secrets,
+				Line: config.LineInternal{File: testFile, Match: "^nomatch$", Append: line}}}
+			_, err = ec.Line(ctx)
+			require.NoError(t, err)
+		}
+
+		ec := execCmd{exec: sess, cmd: config.Cmd{Options: options, Secrets: secrets}}
+		out, err := sess.Run(ctx, ec.wrapWithSudo("cat "+testFile), nil)
+		require.NoError(t, err)
+		assert.Equal(t, append([]string{"first"}, lines...), out)
+	})
+}
+
+func Test_execCmd_WaitLocalMultiline(t *testing.T) {
+	for _, sshShell := range []string{"", "/bin/sh"} {
+		t.Run("ssh shell "+sshShell, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"}, sshShell: sshShell,
+				cmd: config.Cmd{Options: config.CmdOptions{Local: true}, Wait: config.WaitInternal{
+					Command: "true\necho ready", Timeout: time.Second, CheckDuration: 50 * time.Millisecond}}}
+			_, err := ec.Wait(context.Background())
+			require.NoError(t, err)
+		})
+	}
 }
 
 func Test_execCmdWithTmp(t *testing.T) {
@@ -1809,7 +1902,7 @@ func Test_execCmdWithTmp(t *testing.T) {
 				_, err = ec.Copy(ctx)
 				require.NoError(t, err)
 				for _, f := range tt.files {
-					out, err := sess.Run(ctx, "stat -c '%A' '"+singleQuoted(tt.dst+"/"+f)+"'", nil)
+					out, err := sess.Run(ctx, "stat -c '%A' '"+shellquote.Single(tt.dst+"/"+f)+"'", nil)
 					require.NoError(t, err)
 					require.Len(t, out, 1)
 					assert.Regexp(t, "^-rwx", out[0], f)
@@ -1942,7 +2035,7 @@ func Test_execCmd_ScriptAcceptsDeclaredVarsOnly(t *testing.T) {
 			vars: map[string]string{"FOO": "bar"}, registered: map[string]string{}},
 		{name: "single-quoted export", cmd: config.Cmd{Script: "export FOO='a$b'"},
 			out:  []string{"setvar FOO:SQ=a$b", "setvar BAD:SQ=x"},
-			vars: map[string]string{"FOO": "__SQ__:a$b"}, registered: map[string]string{}},
+			vars: map[string]string{"FOO": sqMarker + "a$b"}, registered: map[string]string{}},
 		{name: "own line printed last wins over a spoofed one", cmd: config.Cmd{Script: "export FOO=bar\ncat /tmp/app.log"},
 			out:  []string{"setvar FOO=spoofed", "setvar FOO=bar"},
 			vars: map[string]string{"FOO": "bar"}, registered: map[string]string{}},
@@ -2289,6 +2382,27 @@ func Test_execCmd_wrapWithSudo(t *testing.T) {
 			"password with single quotes should be properly escaped")
 	})
 
+	t.Run("sudo with password containing backslashes", func(t *testing.T) {
+		ec := &execCmd{
+			cmd: config.Cmd{
+				Options: config.CmdOptions{Sudo: true, SudoPassword: "my_sudo_key"},
+				Secrets: map[string]string{"my_sudo_key": `pa\\ss\`},
+			},
+		}
+		result := strings.ReplaceAll(ec.wrapWithSudo("true"), " | sudo -S true", "")
+		for _, shell := range []string{"sh", "bash", "dash", "zsh", "fish"} {
+			t.Run(shell, func(t *testing.T) {
+				path, err := exec.LookPath(shell)
+				if err != nil {
+					t.Skipf("%s is not installed", shell)
+				}
+				out, err := exec.Command(path, "-c", result).Output()
+				require.NoError(t, err)
+				assert.Equal(t, `pa\\ss\`+"\n", string(out))
+			})
+		}
+	})
+
 	t.Run("sudo with password containing multiple special chars", func(t *testing.T) {
 		ec := &execCmd{
 			cmd: config.Cmd{
@@ -2472,4 +2586,20 @@ func TestProcessRegisterWithTemplateVars(t *testing.T) {
 		assert.Equal(t, "env-value", resp.vars["VAR_production"])
 		assert.Equal(t, "env-value", resp.registered["VAR_production"], "Should match processed register var with ENV substitution")
 	})
+}
+
+func Test_shellProtectedRe(t *testing.T) {
+	tbl := []struct{ name, dst, left string }{
+		{name: "plain", dst: "/srv/a b", left: "/srv/a b"},
+		{name: "apostrophe in fish quotes", dst: `'/srv/owner\'s files/x'`, left: ""},
+		{name: "apostrophe in posix quotes", dst: `'/srv/owner'\''s files/x'`, left: ""},
+		{name: "posix quotes end at a backslash", dst: `'/srv/a\' b`, left: " b"},
+		{name: "fish substitution", dst: "/srv/(echo a b)/x", left: "/srv//x"},
+		{name: "nested substitution", dst: `/srv/$(printf '%s/%s' "$(pwd)" rel)/x y`, left: "/srv/$/x y"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.left, shellProtectedRe.ReplaceAllString(tt.dst, ""))
+		})
+	}
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -223,7 +224,8 @@ func (l *Local) Close() error { return nil }
 func (l *Local) syncSrcToDst(ctx context.Context, src, dst string, excl []string) ([]string, error) {
 	var copiedFiles []string
 
-	err := filepath.Walk(src, func(srcPath string, info os.FileInfo, err error) error {
+	// unlike Walk, WalkDir skips an excluded directory before trying to read it
+	err := filepath.WalkDir(src, func(srcPath string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -236,10 +238,17 @@ func (l *Local) syncSrcToDst(ctx context.Context, src, dst string, excl []string
 		if err != nil {
 			return err
 		}
-		if isExcluded(relPath, info.IsDir(), excl) {
+		if isExcluded(relPath, entry.IsDir(), excl) {
+			if entry.IsDir() && relPath != "." { // a pattern like ".*" matches the root too
+				return filepath.SkipDir
+			}
 			return nil
 		}
 
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
 		dstPath := filepath.Join(dst, relPath)
 		if info.IsDir() {
 			if _, err := os.Stat(dstPath); errors.Is(err, os.ErrNotExist) {
@@ -271,7 +280,8 @@ func (l *Local) syncSrcToDst(ctx context.Context, src, dst string, excl []string
 func (l *Local) removeExtraDstFiles(ctx context.Context, src, dst string, excl []string) error {
 	var pathsToDelete []string
 
-	err := filepath.Walk(dst, func(dstPath string, info os.FileInfo, err error) error {
+	// unlike Walk, WalkDir skips an excluded directory before trying to read it
+	err := filepath.WalkDir(dst, func(dstPath string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -289,14 +299,14 @@ func (l *Local) removeExtraDstFiles(ctx context.Context, src, dst string, excl [
 		}
 
 		// excluded paths are not synced, so they are kept on the destination like the remote sync does
-		if isExcluded(relPath, info.IsDir(), excl) {
-			if info.IsDir() {
+		if isExcluded(relPath, entry.IsDir(), excl) {
+			if entry.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		// a directory holding an excluded path is kept; its other content is still checked
-		if info.IsDir() && isExcludedSubPath(relPath, excl) {
+		if entry.IsDir() && isExcludedSubPath(relPath, excl) {
 			return nil
 		}
 
@@ -362,7 +372,7 @@ func (l *Local) deletePath(ctx context.Context, src string, excl []string) error
 	}
 
 	hasExclusion := false
-	err = filepath.Walk(src, func(filePath string, info os.FileInfo, err error) error {
+	err = filepath.WalkDir(src, func(filePath string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -376,20 +386,24 @@ func (l *Local) deletePath(ctx context.Context, src string, excl []string) error
 			return err
 		}
 
-		if info.IsDir() && isExcludedSubPath(relPath, excl) {
+		if relPath == "." {
 			return nil
 		}
 
-		if isExcluded(relPath, info.IsDir(), excl) {
+		if isExcluded(relPath, entry.IsDir(), excl) {
 			hasExclusion = true
-			if info.IsDir() {
+			if entry.IsDir() {
 				return filepath.SkipDir
 			}
 
 			return nil
 		}
 
-		if !info.IsDir() {
+		if entry.IsDir() && isExcludedSubPath(relPath, excl) {
+			return nil
+		}
+
+		if !entry.IsDir() {
 			return os.Remove(filePath)
 		}
 
