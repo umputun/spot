@@ -31,6 +31,14 @@ import (
 // remote commands use the directory unquoted in a shell and as is in sftp, so it has to mean the same in both
 var sshTempDirRe = regexp.MustCompile(`^/[\p{L}\p{M}\p{N}/._+@:-]*$`)
 
+// CheckTempDir returns an error if dir can't be used as a temporary directory of remote commands.
+func CheckTempDir(dir string) error {
+	if !sshTempDirRe.MatchString(dir) {
+		return fmt.Errorf("%q is not an absolute path of letters, digits and : / . _ - + @", dir)
+	}
+	return nil
+}
+
 // PlayBook defines the top-level config object
 type PlayBook struct {
 	User       string            `yaml:"user" toml:"user"`               // ssh user
@@ -759,8 +767,8 @@ func (p *PlayBook) loadInventory(loc string) (*InventoryData, error) {
 // Returns an error if any of these conditions are not met.
 func (p *PlayBook) checkConfig() error {
 
-	if dir := p.sshTempDir(); !sshTempDirRe.MatchString(dir) {
-		return fmt.Errorf("ssh_temp %q is not an absolute path of letters, digits and : / . _ - + @", dir)
+	if err := CheckTempDir(p.sshTempDir()); err != nil {
+		return fmt.Errorf("ssh_temp %w", err)
 	}
 
 	for _, t := range p.Tasks {

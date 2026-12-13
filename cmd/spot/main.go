@@ -425,6 +425,11 @@ func makeRunner(opts options, pbook *config.PlayBook) (*runner.Process, error) {
 	key := ""
 	if needsSSHKey(opts, pbook) {
 		var err error
+		if opts.SSHTempDir != "" {
+			if err = config.CheckTempDir(opts.SSHTempDir); err != nil {
+				return nil, fmt.Errorf("--temp %w", err)
+			}
+		}
 		if key, err = sshKey(opts.SSHAgent, opts.SSHKey, pbook); err != nil {
 			return nil, fmt.Errorf("can't get ssh key: %w", err)
 		}
