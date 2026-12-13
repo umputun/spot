@@ -154,8 +154,7 @@ func (cmd *Cmd) GetCondition(render func(string) string) (command string, rdr io
 	return cmd.scriptCommand(cond, render), nil, inverted
 }
 
-// scriptCommand concatenates all script lines in commands into one a string to be executed by shell.
-// Empty string is returned if no script is defined.
+// scriptCommand makes a command for the shell from a single-line script, with the exports ahead of it.
 func (cmd *Cmd) scriptCommand(inp string, render func(string) string) string {
 	if inp == "" {
 		return ""
@@ -180,17 +179,8 @@ func (cmd *Cmd) scriptCommand(inp string, render func(string) string) string {
 		body += strings.Join(secrets, "; ") + "; "
 	}
 
-	elems := strings.Split(inp, "\n")
-	var parts []string // nolint
-	for _, el := range elems {
-		c := strings.TrimSpace(el)
-		if len(c) < 2 {
-			continue
-		}
-		c = strings.TrimSpace(cmd.stripTrailingComment(c)) // before render, a "#" in a variable's value is not a comment
-		parts = append(parts, c)
-	}
-	body += render(strings.Join(parts, "; "))
+	// the comment goes before render, a "#" in a variable's value is not a comment
+	body += render(strings.TrimSpace(cmd.stripTrailingComment(strings.TrimSpace(inp))))
 	return fmt.Sprintf("%s -c '%s'", render(cmd.shell()), shellquote.Single(body))
 }
 
@@ -209,19 +199,26 @@ func (cmd *Cmd) isShellName(s string) bool {
 	return true
 }
 
-// stripTrailingComment removes a trailing shell comment from a single line so the lines can be
-// joined with "; " without the comment swallowing the next command. A '#' starts a comment only
-// at the beginning of a word (preceded by whitespace) and outside quotes, so '#' inside a token
-// such as ${VAR#prefix} or inside a quoted string like "fix #1" is preserved.
+// stripTrailingComment removes a trailing shell comment from a single line. a '#' starts a comment only
+// at the beginning of a word and outside quotes, so ${VAR#prefix} and "fix #1" are preserved.
+// a backslash in single quotes is literal as in sh, so a \' there, which fish allows, is misread.
 func (cmd *Cmd) stripTrailingComment(s string) string {
-	var inSingle, inDouble bool
+	var inSingle, inDouble, afterSpace bool
 	for i := 0; i < len(s); i++ {
+		wordStart := afterSpace
+		afterSpace = false
 		switch ch := s[i]; {
+		case ch == '\\' && !inSingle:
+			i++
 		case ch == '\'' && !inDouble:
 			inSingle = !inSingle
 		case ch == '"' && !inSingle:
 			inDouble = !inDouble
-		case ch == '#' && !inSingle && !inDouble && i > 0 && (s[i-1] == ' ' || s[i-1] == '\t'):
+		case inSingle || inDouble:
+			continue
+		case ch == ' ' || ch == '\t':
+			afterSpace = true
+		case ch == '#' && wordStart:
 			return s[:i]
 		}
 	}

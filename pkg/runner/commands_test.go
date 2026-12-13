@@ -1774,6 +1774,38 @@ func Test_execCmd_SingleLineLocal(t *testing.T) {
 	}
 }
 
+func Test_execCmd_EmptyCondition(t *testing.T) {
+	for _, cond := range []string{" ", "!", "! "} {
+		t.Run(cond, func(t *testing.T) {
+			outFile := filepath.Join(t.TempDir(), "out")
+			ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"},
+				cmd: config.Cmd{Name: "test", Script: "touch " + outFile, Condition: cond}}
+			_, err := ec.Script(t.Context())
+			require.ErrorContains(t, err, "empty command")
+			assert.NoFileExists(t, outFile)
+		})
+	}
+}
+
+func Test_execCmd_prepScriptRemovesPartialFile(t *testing.T) {
+	const limitEnv = "SPOT_TEST_FILE_LIMIT"
+	if os.Getenv(limitEnv) != "" {
+		ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"}}
+		_, _, _, err := ec.prepScript(t.Context(), "", strings.NewReader(strings.Repeat("echo test\n", 10000)))
+		require.ErrorContains(t, err, "can't copy script to temporary file")
+		return
+	}
+
+	dir := t.TempDir()
+	child := exec.Command("/bin/sh", "-c", `ulimit -f 1; exec "$0" -test.run '^Test_execCmd_prepScriptRemovesPartialFile$'`, os.Args[0])
+	child.Env = append(os.Environ(), limitEnv+"=1", "TMPDIR="+dir)
+	out, err := child.CombinedOutput()
+	require.NoError(t, err, string(out))
+	files, err := filepath.Glob(filepath.Join(dir, "spot-script*"))
+	require.NoError(t, err)
+	assert.Empty(t, files)
+}
+
 func Test_execCmd_ScriptFileKeepsSecretText(t *testing.T) {
 	outFile := filepath.Join(t.TempDir(), "out")
 	ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "tsk"},

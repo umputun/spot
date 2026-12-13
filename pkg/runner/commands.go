@@ -94,8 +94,6 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 		return resp, nil
 	}
 
-	// pre-process register variable names with template substitution
-	// this enables dynamic register variable names in the script
 	tmpl := templater{
 		hostAddr: ec.hostAddr,
 		hostName: ec.hostName,
@@ -104,16 +102,11 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 		env:      ec.cmd.Environment,
 	}
 
-	// create a copy of the command with processed register variable names
-	cmdCopy := ec.cmd
 	processedRegister := make([]string, 0, len(ec.cmd.Register))
 	for _, regVar := range ec.cmd.Register {
 		processed := tmpl.apply(regVar)
 		processedRegister = append(processedRegister, processed)
 	}
-	cmdCopy.Register = processedRegister
-	ecCopy := *ec
-	ecCopy.cmd = cmdCopy
 
 	single, multiRdr := ec.cmd.GetScript(tmpl.apply)
 	c, scr, teardown, err := ec.prepScript(ctx, single, multiRdr)
@@ -843,6 +836,10 @@ func (ec *execCmd) prepScript(ctx context.Context, s string, r io.Reader) (cmd, 
 		return s, "", nil, nil
 	}
 
+	if r == nil {
+		return "", "", nil, ec.errorFmt("empty command")
+	}
+
 	// multiple commands, create a temporary script
 	var buf bytes.Buffer
 	if _, err = io.Copy(&buf, r); err != nil {
@@ -855,12 +852,6 @@ func (ec *execCmd) prepScript(ctx context.Context, s string, r io.Reader) (cmd, 
 	if err != nil {
 		return "", "", nil, ec.errorFmt("can't create temporary file: %w", err)
 	}
-	if _, err = io.Copy(tmp, &buf); err != nil {
-		return "", "", nil, ec.errorFmt("can't copy script to temporary file: %w", err)
-	}
-	if err = tmp.Close(); err != nil {
-		return "", "", nil, ec.errorFmt("can't close temporary file: %w", err)
-	}
 	defer func() {
 		// remove local copy of the script after upload or in case of error
 		if err := os.Remove(tmp.Name()); err != nil {
@@ -869,6 +860,13 @@ func (ec *execCmd) prepScript(ctx context.Context, s string, r io.Reader) (cmd, 
 			log.Printf("[DEBUG] removed local temp script %s", tmp.Name())
 		}
 	}()
+	if _, err = io.Copy(tmp, &buf); err != nil {
+		_ = tmp.Close()
+		return "", "", nil, ec.errorFmt("can't copy script to temporary file: %w", err)
+	}
+	if err = tmp.Close(); err != nil {
+		return "", "", nil, ec.errorFmt("can't close temporary file: %w", err)
+	}
 	// make the script executable locally, upload preserves the permissions
 	if err = os.Chmod(tmp.Name(), 0o700); err != nil { // nolint
 		return "", "", nil, ec.errorFmt("can't chmod temporary file: %w", err)

@@ -599,13 +599,14 @@ func (p *PlayBook) AllSecretValues() []string {
 		// commands carry secrets escaped: in double quotes by getSecrets, or by genEnv when a script exports one, and
 		// a single-line command has those in single quotes. a sudo password and a line command text are in single
 		// quotes only. the --dbg "run ssh command %q" line in pkg/executor/remote.go quotes the command again
-		forms := make([]string, 0, 21)
+		forms := make([]string, 0, 22)
 		for _, v := range []string{secret, joined, strings.TrimSpace(joined)} { // a captured variable is trimmed
 			forms = append(forms, shellquote.SedReplacement(v))
 			for _, f := range []string{v, secretQuoter.Replace(v), p.quoteInner(v)} {
 				forms = append(forms, f, shellquote.Single(f))
 			}
 		}
+		forms = append(forms, p.echoJoined(secret))
 		for _, form := range forms {
 			stripped := strings.TrimRight(form, "\n") // what "$(...)" leaves of it
 			if stripped == "" {
@@ -618,6 +619,17 @@ func (p *PlayBook) AllSecretValues() []string {
 	}
 	slices.Sort(res)
 	return slices.Compact(res)
+}
+
+// echoJoined returns the lines of s the way the echo command reports its output
+func (p *PlayBook) echoJoined(s string) string {
+	var lines []string
+	for line := range strings.SplitSeq(s, "\n") {
+		if line = strings.TrimSuffix(line, "\r"); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "; ")
 }
 
 // quoteInner returns s as %q prints it, without the outer quotes

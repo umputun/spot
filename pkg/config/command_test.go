@@ -264,8 +264,17 @@ func TestCmd_getScriptCommand(t *testing.T) {
 	t.Run("script", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[3]
 		assert.Equal(t, "git", cmd.Name, "name")
-		res := cmd.scriptCommand(cmd.Script, asIs)
-		assert.Equal(t, `/bin/sh -c 'git clone https://example.com/remark42.git /srv || true; cd /srv; git pull'`, res)
+		res, rdr := cmd.GetScript(asIs)
+		assert.Empty(t, res)
+		script, err := io.ReadAll(rdr)
+		require.NoError(t, err)
+		assert.Equal(t, `#!/bin/sh
+set -e
+git clone https://example.com/remark42.git /srv || true # clone if doesn't exists, but don't fail if exists
+cd /srv
+git pull
+
+`, string(script))
 	})
 
 	t.Run("no-script", func(t *testing.T) {
@@ -278,8 +287,20 @@ func TestCmd_getScriptCommand(t *testing.T) {
 	t.Run("script with env", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[4]
 		assert.Equal(t, "docker", cmd.Name)
-		res := cmd.scriptCommand(cmd.Script, asIs)
-		assert.Equal(t, `/bin/sh -c 'export BAR="qux"; export FOO="bar"; docker pull umputun/remark42:latest; docker stop remark42 || true; docker rm remark42 || true; docker run -d --name remark42 -p 8080:8080 umputun/remark42:latest'`, res)
+		res, rdr := cmd.GetScript(asIs)
+		assert.Empty(t, res)
+		script, err := io.ReadAll(rdr)
+		require.NoError(t, err)
+		assert.Equal(t, `#!/bin/sh
+set -e
+export BAR="qux"
+export FOO="bar"
+docker pull umputun/remark42:latest
+docker stop remark42 || true
+docker rm remark42 || true
+docker run -d --name remark42 -p 8080:8080 umputun/remark42:latest
+
+`, string(script))
 	})
 }
 
@@ -414,7 +435,8 @@ func TestCmd_scriptCommandComments(t *testing.T) {
 		{"double-quoted hash kept in token", `git commit -m "fix #1"`, `/bin/sh -c 'git commit -m "fix #1"'`},
 		{"single-quoted hash kept in assembled string", `echo 'a # b'`, `/bin/sh -c 'echo '\''a # b'\'''`},
 		{"mid-token hash preserved", "printf a#b", `/bin/sh -c 'printf a#b'`},
-		{"multiline comment does not swallow next", "echo a # c\necho b", `/bin/sh -c 'echo a; echo b'`},
+		{"one character", "w", `/bin/sh -c 'w'`},
+		{"one character with a comment", " w # who", `/bin/sh -c 'w'`},
 	}
 	cmd := &Cmd{}
 	for _, tc := range tbl {
@@ -422,6 +444,35 @@ func TestCmd_scriptCommandComments(t *testing.T) {
 			assert.Equal(t, tc.expect, cmd.scriptCommand(tc.script, asIs))
 		})
 	}
+}
+
+func TestCmd_stripTrailingComment(t *testing.T) {
+	tbl := []struct{ in, want string }{
+		{`printf %s "build \"candidate #42\""`, `printf %s "build \"candidate #42\""`},
+		{`echo 'don'\''t close #12'`, `echo 'don'\''t close #12'`},
+		{`echo a\ #42`, `echo a\ #42`},
+		{`echo \" # c "`, `echo \" `},
+		{`echo a\\ # c`, `echo a\\ `},
+		{`echo "a\\" # c`, `echo "a\\" `},
+		{`echo 'a\' # c`, `echo 'a\' `},
+		{`echo a	# c`, `echo a	`},
+		{`echo "a # b" 'c # d' e#f # g`, `echo "a # b" 'c # d' e#f `},
+		{`echo a\`, `echo a\`},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.in, func(t *testing.T) {
+			assert.Equal(t, tt.want, (&Cmd{}).stripTrailingComment(tt.in))
+		})
+	}
+}
+
+func TestCmd_oneCharacterCommand(t *testing.T) {
+	cmd := &Cmd{Script: "w", Wait: WaitInternal{Command: "w"}, Condition: "!w"}
+	script, _ := cmd.GetScript(asIs)
+	wait, _ := cmd.GetWait(asIs)
+	cond, _, inverted := cmd.GetCondition(asIs)
+	assert.Equal(t, []string{"/bin/sh -c 'w'", "/bin/sh -c 'w'", "/bin/sh -c 'w'"}, []string{script, wait, cond})
+	assert.True(t, inverted)
 }
 
 func TestCmd_getScriptCommandCustomShell(t *testing.T) {
@@ -433,8 +484,17 @@ func TestCmd_getScriptCommandCustomShell(t *testing.T) {
 	t.Run("script", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[3]
 		assert.Equal(t, "git", cmd.Name, "name")
-		res := cmd.scriptCommand(cmd.Script, asIs)
-		assert.Equal(t, `/bin/bash -c 'git clone https://example.com/remark42.git /srv || true; cd /srv; git pull'`, res)
+		res, rdr := cmd.GetScript(asIs)
+		assert.Empty(t, res)
+		script, err := io.ReadAll(rdr)
+		require.NoError(t, err)
+		assert.Equal(t, `#!/bin/bash
+set -e
+git clone https://example.com/remark42.git /srv || true # clone if doesn't exists, but don't fail if exists
+cd /srv
+git pull
+
+`, string(script))
 	})
 
 	t.Run("no-script", func(t *testing.T) {
@@ -447,8 +507,20 @@ func TestCmd_getScriptCommandCustomShell(t *testing.T) {
 	t.Run("script with env", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[4]
 		assert.Equal(t, "docker", cmd.Name)
-		res := cmd.scriptCommand(cmd.Script, asIs)
-		assert.Equal(t, `/bin/bash -c 'export BAR="qux"; export FOO="bar"; docker pull umputun/remark42:latest; docker stop remark42 || true; docker rm remark42 || true; docker run -d --name remark42 -p 8080:8080 umputun/remark42:latest'`, res)
+		res, rdr := cmd.GetScript(asIs)
+		assert.Empty(t, res)
+		script, err := io.ReadAll(rdr)
+		require.NoError(t, err)
+		assert.Equal(t, `#!/bin/bash
+set -e
+export BAR="qux"
+export FOO="bar"
+docker pull umputun/remark42:latest
+docker stop remark42 || true
+docker rm remark42 || true
+docker run -d --name remark42 -p 8080:8080 umputun/remark42:latest
+
+`, string(script))
 	})
 }
 

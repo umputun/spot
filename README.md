@@ -734,8 +734,8 @@ this will create a temporary script on the remote host(s) with the following con
 ```bash
 #!/bin/sh
 set -e
-export FOO='bar'
-export BAR='qux'
+export BAR="qux"
+export FOO="bar"
 touch /tmp/file1
 echo "Hello World" > /tmp/file2
 echo "Executing loop..."
@@ -749,7 +749,7 @@ By using this approach, Spot enables users to write and execute more complex scr
 
 **Special Characters in Variables**
 
-When using variables that contain dollar signs (`$`), be aware that the shell will interpret them during execution. To preserve literal dollar signs (common in passwords, hashes, etc.), use single quotes when setting variables.
+When using variables that contain dollar signs (`$`), be aware that the shell will interpret them during execution. To preserve literal dollar signs (common in passwords, hashes, etc.), use single quotes when setting a variable in a script, and around a variable from the `env` section. Single quotes stop the shell only: text that names a Spot variable or an `env` key is still replaced.
 
 Examples:
 
@@ -762,16 +762,16 @@ commands:
       echo "Hash: $BCRYPT_HASH"  # Will print the correct hash
 
   - name: use password in env section
-    script: echo "Password: $PASSWORD"
+    # The shell's single quotes keep the value literal, the ones in env are only YAML syntax
+    script: "echo 'Password: $PASSWORD'"
     env:
-      # Single quotes preserve the literal value
       PASSWORD: '$2a$14$G.j2F3fm9wluTougUU52sOzePOvvpujjRrCoVp5qWVZ6qRJh58ISC'
       
   - name: normal variables work as expected
     script: echo "Home is $HOME"  # $HOME expands normally
 ```
 
-This applies to all places where variables are used: scripts, environment sections, and when passing variables between commands.
+In double quotes the shell expands the dollar signs of an `env` value. It does so in the environment variable itself too, so `printenv PASSWORD` prints a changed value here. [Secrets](#secrets) don't have this problem.
 
 Users can also set any custom shebang for the script by adding `#!` at the beginning of the script. For example:
 
