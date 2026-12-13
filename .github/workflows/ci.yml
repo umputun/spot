@@ -25,6 +25,19 @@ jobs:
           go-version: "1.27"
         id: go
 
+      # the quoting tests skip a shell that is not installed
+      - name: install shells
+        run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y fish zsh
+
+      # the container tests need it, and a slow pull there counts against the go test timeout
+      - name: pull test image
+        run: |
+          for _ in 1 2 3; do
+            timeout 120 docker pull -q lscr.io/linuxserver/openssh-server:latest && exit 0
+            sleep 5
+          done
+          exit 1
+
       - name: build and test
         run: |
           chmod 0600 ./pkg/executor/testdata/test_ssh_key
