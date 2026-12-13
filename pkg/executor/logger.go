@@ -29,8 +29,8 @@ type Logs struct {
 	Err  LogWriter
 
 	verbose    bool
-	secrets    []string
 	monochrome bool
+	masker     *secretsMasker
 }
 
 // WithHost creates a new Logs with the given hostAddr name for each LogWriter.
@@ -39,8 +39,14 @@ func (l Logs) WithHost(hostAddr, hostName string) Logs {
 		Info: l.Info.WithHost(hostAddr, hostName),
 		Out:  l.Out.WithHost(hostAddr, hostName),
 		Err:  l.Err.WithHost(hostAddr, hostName),
+
+		verbose: l.verbose, monochrome: l.monochrome, masker: l.masker,
 	}
 }
+
+// Mask hides the secrets in s. A text reformatted line by line has to be masked before that, or a multi-line
+// secret in it is not recognized.
+func (l Logs) Mask(s string) string { return l.masker.mask(s) }
 
 // WithSecrets creates a new Logs with the given secrets.
 func (l Logs) WithSecrets(secrets []string) Logs {
@@ -83,7 +89,7 @@ func (s *colorizedWriter) Printf(format string, v ...any) {
 // Write writes the given byte slice to stdout with the colorized hostAddr prefix for each line.
 // If the input does not end with a newline, one is added.
 func (s *colorizedWriter) Write(p []byte) (n int, err error) {
-	for _, line := range splitOutputLines(string(p)) {
+	for _, line := range splitOutputLines(s.masker.mask(string(p))) {
 		hostID := s.hostAddr
 		if s.hostName != "" {
 			hostID = s.hostName + " " + s.hostAddr
@@ -134,7 +140,7 @@ func MakeLogs(verbose, bw bool, secrets []string) Logs {
 		outLog = &colorizedWriter{wr: os.Stdout, prefix: " >", masker: masker, monochrome: bw}
 		errLog = &colorizedWriter{wr: os.Stdout, prefix: " !", masker: masker, monochrome: bw}
 	}
-	return Logs{Info: infoLog, Out: outLog, Err: errLog, verbose: verbose, secrets: secrets, monochrome: bw}
+	return Logs{Info: infoLog, Out: outLog, Err: errLog, verbose: verbose, monochrome: bw, masker: masker}
 }
 
 // secretsMasker replaces known secret values in log output. Patterns are compiled once per masker
@@ -172,7 +178,12 @@ func (m *secretsMasker) mask(s string) string {
 		return s
 	}
 	for _, re := range m.patterns {
-		s = re.ReplaceAllString(s, "****")
+		s = re.ReplaceAllStringFunc(s, func(match string) string {
+			if strings.HasSuffix(match, "\n") { // keep the line end, or the next line would join this one
+				return "****\n"
+			}
+			return "****"
+		})
 	}
 	return s
 }
@@ -201,11 +212,10 @@ type stdOutLogWriter struct {
 }
 
 func (w *stdOutLogWriter) Write(p []byte) (n int, err error) {
-	for line := range strings.SplitSeq(string(p), "\n") {
+	for line := range strings.SplitSeq(w.masker.mask(string(p)), "\n") {
 		if line == "" {
 			continue
 		}
-		line = w.masker.mask(line)
 		log.Printf("[%s] %s %s", w.level, w.prefix, line)
 	}
 	return len(p), nil

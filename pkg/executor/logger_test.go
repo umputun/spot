@@ -427,3 +427,40 @@ func TestStdOutLogWriter_PrintfMasksSecrets(t *testing.T) {
 	assert.NotContains(t, buf.String(), "token321")
 	assert.Contains(t, buf.String(), "****")
 }
+
+func TestLogs_MaskMultilineSecret(t *testing.T) {
+	secret := "-----BEGIN KEY-----\nabc$1\\def\n-----END KEY-----"
+	text := "before\nexport PEM=\"" + secret + "\"\nafter\n"
+
+	t.Run("colorized writer", func(t *testing.T) {
+		var buf bytes.Buffer
+		out := MakeLogs(true, true, []string{secret}).Out.WithWriter(&buf).WithHost("h1:22", "h1")
+		n, err := out.Write([]byte(text))
+		require.NoError(t, err)
+		assert.Equal(t, len(text), n)
+		assert.Equal(t, "[h1:22]  > before\n[h1:22]  > export PEM=\"****\"\n[h1:22]  > after\n", buf.String())
+	})
+
+	t.Run("log writer", func(t *testing.T) {
+		var buf bytes.Buffer
+		wr, flags := log.Writer(), log.Flags()
+		log.SetOutput(&buf)
+		log.SetFlags(0)
+		defer func() { log.SetOutput(wr); log.SetFlags(flags) }()
+		n, err := MakeLogs(false, true, []string{secret}).Out.Write([]byte(text))
+		require.NoError(t, err)
+		assert.Equal(t, len(text), n)
+		assert.Equal(t, "[DEBUG]  > before\n[DEBUG]  > export PEM=\"****\"\n[DEBUG]  > after\n", buf.String())
+	})
+
+	t.Run("mask after WithHost", func(t *testing.T) {
+		logs := MakeLogs(false, true, []string{secret}).WithHost("h1:22", "h1")
+		assert.Equal(t, "before\nexport PEM=\"****\"\nafter\n", logs.Mask(text))
+	})
+}
+
+func TestLogs_MaskSecretWithFinalNewline(t *testing.T) {
+	logs := MakeLogs(true, true, []string{"token42\n", "token42"})
+	assert.Equal(t, "prefix****\nafter\n", logs.Mask("prefixtoken42\nafter\n"))
+	assert.Equal(t, "got **** here\nafter\n", logs.Mask("got token42 here\nafter\n"))
+}

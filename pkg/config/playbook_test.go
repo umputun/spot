@@ -1238,6 +1238,24 @@ func TestPlayBook_SSHTempDir(t *testing.T) {
 }
 
 func TestPlayBook_AllSecretValuesEscapedForms(t *testing.T) {
-	p := &PlayBook{secrets: map[string]string{"A": "plain", "B": `p$w"d`}}
-	assert.Equal(t, []string{`p$w"d`, `p\$w\"d`, `p\\$w\\\"d`, "plain"}, p.AllSecretValues())
+	p := &PlayBook{secrets: map[string]string{"A": "plain", "B": `p$w"d`, "C": "", "D": "\n"}}
+	assert.Subset(t, p.AllSecretValues(), []string{`p$w"d`, `p\$w\"d`, `p\\$w\\\"d`, "plain"})
+	assert.NotContains(t, p.AllSecretValues(), "")
+
+	tbl := []struct{ name, secret, printed string }{
+		{name: "sudo password with an apostrophe", secret: `pa'ss`, printed: `pa'\''ss`},
+		{name: "sudo password with a backslash", secret: `pa\ss`, printed: `pa'\\'ss`},
+		{name: "sudo password in the quoted debug line", secret: `pa'ss`, printed: `pa'\\''ss`},
+		{name: "sed replacement", secret: `a&b|c`, printed: `a'\\'&b'\\'|c`},
+		{name: "multiline value in the quoted debug line", secret: "line1\nline2", printed: `line1\nline2`},
+		{name: "tab in the quoted debug line", secret: "a\tb", printed: `a\tb`},
+		{name: "final newline dropped by the shell", secret: "line1\nline2\n", printed: "line1\nline2"},
+		{name: "final newline kept", secret: "line1\nline2\n", printed: "line1\nline2\n"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &PlayBook{secrets: map[string]string{"A": tt.secret}}
+			assert.Contains(t, p.AllSecretValues(), tt.printed)
+		})
+	}
 }

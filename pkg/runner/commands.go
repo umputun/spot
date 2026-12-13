@@ -847,13 +847,7 @@ func (ec *execCmd) prepScript(ctx context.Context, s string, r io.Reader) (cmd, 
 	}
 	rdr := bytes.NewBuffer([]byte(tmpl.apply(buf.String())))
 
-	// prepare scr(ipt) for reporting
-	for l := range strings.SplitSeq(rdr.String(), "\n") {
-		if strings.TrimSpace(l) == "" {
-			continue
-		}
-		scr += fmt.Sprintf(" + %s\n", l)
-	}
+	scr = rdr.String()
 
 	// make a temporary file and copy the script to it
 	tmp, err := os.CreateTemp("", "spot-script")

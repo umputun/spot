@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/pelletier/go-toml/v2"
 	"gopkg.in/yaml.v3"
 
+	"github.com/umputun/spot/internal/shellquote"
 	"github.com/umputun/spot/pkg/config/deepcopy"
 )
 
@@ -583,16 +585,22 @@ func (p *PlayBook) TargetHosts(name string) ([]Destination, error) {
 func (p *PlayBook) AllSecretValues() []string {
 	res := make([]string, 0, len(p.secrets))
 	for _, v := range p.secrets {
-		res = append(res, v)
-		// commands carry secrets escaped (see getSecrets), and the --dbg "run ssh command %q" line in
-		// pkg/executor/remote.go quotes the command again
-		if esc := secretQuoter.Replace(v); esc != v {
-			quoted := strconv.Quote(esc)
-			res = append(res, esc, quoted[1:len(quoted)-1])
+		// commands carry secrets escaped: in double quotes by getSecrets, in single quotes as a sudo password or a
+		// line command text. the --dbg "run ssh command %q" line in pkg/executor/remote.go quotes the command again
+		forms := []string{v, secretQuoter.Replace(v), shellquote.Single(v), shellquote.SedReplacement(v)}
+		for _, form := range forms {
+			stripped := strings.TrimRight(form, "\n") // what "$(...)" leaves of it
+			if stripped == "" {
+				continue
+			}
+			for _, f := range []string{form, stripped} {
+				quoted := strconv.Quote(f)
+				res = append(res, f, quoted[1:len(quoted)-1])
+			}
 		}
 	}
-	sort.Strings(res)
-	return res
+	slices.Sort(res)
+	return slices.Compact(res)
 }
 
 // Secret returns the value of the key from the secrets provider. It is read on demand, once per playbook,

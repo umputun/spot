@@ -765,6 +765,32 @@ func TestProcess_RunVerbose(t *testing.T) {
 func TestProcess_RunLocal(t *testing.T) {
 	ctx := context.Background()
 
+	t.Run("multiline secrets in verbose2 output", func(t *testing.T) {
+		defer log.SetOutput(log.Writer())
+		log.SetOutput(io.Discard)
+		t.Setenv("SHELL", "/bin/sh")
+		fname := filepath.Join(t.TempDir(), "spot.yml")
+		body := "tasks: [{name: t1, commands: [{name: c1, script: \"true\\n\\necho other-value\", options: {local: true, secrets: [PEM]}}, " +
+			"{name: c2, script: 'true', options: {local: true, secrets: [OTHER]}}]}]\n"
+		require.NoError(t, os.WriteFile(fname, []byte(body), 0o600))
+		values := map[string]string{"PEM": "line1$x\nline2\\y\n", "OTHER": "other-value"}
+		pbook, err := config.New(fname, nil, &cmocks.SecretsProviderMock{GetFunc: func(key string) (string, error) { return values[key], nil }})
+		require.NoError(t, err)
+
+		stdout := captureStdOut(t, func() {
+			p := Process{Concurrency: 1, Playbook: pbook, Verbose: true, Verbose2: true,
+				Logs: executor.MakeLogs(true, true, pbook.AllSecretValues())}
+			_, err := p.Run(ctx, "t1", "localhost")
+			require.NoError(t, err)
+		})
+		assert.NotContains(t, stdout, "line1")
+		assert.NotContains(t, stdout, "line2")
+		assert.NotContains(t, stdout, "other-value")
+		assert.Regexp(t, `\[localhost\] script: \S+/spot-script\d+\n\[localhost\]  \+ `, stdout)
+		assert.Contains(t, stdout, `[localhost]  + export PEM="****`)
+		assert.Contains(t, stdout, "[localhost]  + true\n[localhost]  + echo ****\n", "blank lines are not shown")
+	})
+
 	t.Run("script with percent verbs in verbose2 output", func(t *testing.T) {
 		log.SetOutput(io.Discard)
 		defer log.SetOutput(os.Stderr)
