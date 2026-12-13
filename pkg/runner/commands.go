@@ -259,8 +259,7 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 	tmpRemoteDir := ec.uniqueTmp(tmpRemoteDirPrefix)
 	resp.details = fmt.Sprintf(" {copy: %s -> %s, sudo: true}", src, dst)
 	// not using filepath.Join because we want to keep the linux slash, see https://github.com/umputun/spot/issues/144
-	tmpDest := tmpRemoteDir + "/" + filepath.Base(dst)
-	mvSrc := tmpDest
+	tmpDest := tmpRemoteDir + "/files"        // a fixed name, as dst may end with "." or ".." or be the root
 	isGlob := strings.ContainsAny(src, "*?[") // the same patterns Upload expands with filepath.Glob
 	name := filepath.Base(src)
 	if matches, e := filepath.Glob(src); e == nil && len(matches) == 1 { // glob also resolves a "\" escape on unix
@@ -271,7 +270,6 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 		// a single file is staged under its own name, so mv puts it into dst when dst is a directory and renames
 		// it otherwise, like cp would. the name comes from the local disk, so it is quoted for the remote shell
 		tmpDest = tmpRemoteDir + "/" + name
-		mvSrc = "'" + shellquote.Single(tmpDest) + "'"
 	}
 
 	// upload to a temporary directory with mkdir
@@ -294,8 +292,8 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 		}
 	}
 
-	mvCmd := fmt.Sprintf("mv -f %s %s", mvSrc, dst) // move a single file
-	if isGlob && !strings.HasSuffix(tmpDest, "/") {
+	mvCmd := fmt.Sprintf("mv -f '%s' %s", shellquote.Single(tmpDest), dst)
+	if isGlob {
 		// a shell * would skip the dotfiles the glob matched, so find passes every staged file; sh -c puts dst
 		// last without relying on GNU mv -t. busybox find reports only the last -exec + batch, so rmdir is
 		// what fails the copy when any file was left unmoved

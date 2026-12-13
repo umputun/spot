@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -539,7 +540,7 @@ func Test_execCmd(t *testing.T) {
 	})
 
 	t.Run("copy glob with sudo", func(t *testing.T) {
-		defer sess.Run(ctx, "sudo rm -rf /srv/sg-1 /srv/sg-2 /srv/sg-3 /srv/sg-4 /srv/sg-5 /srv/sg-6 /srv/sg-7 /srv/sg-8 spot-pwned", nil)
+		defer sess.Run(ctx, "sudo rm -rf /srv/sg-1 /srv/sg-2 /srv/sg-3 /srv/sg-4 /srv/sg-5 /srv/sg-6 /srv/sg-7 /srv/sg-8 *.sg9 /*.sg10 spot-pwned", nil)
 		tbl := []struct {
 			name, pattern, dst, prep, listDir, wantErr string
 			files, want                                []string
@@ -560,6 +561,10 @@ func Test_execCmd(t *testing.T) {
 				listDir: "/srv/sg-6/new", files: []string{".env", "xenv"}, want: []string{".env", "xenv"}},
 			{name: "multiple question matches with a dotfile into new dir", pattern: "?env", dst: "/srv/sg-7/new", prep: "sudo mkdir -p /srv/sg-7",
 				listDir: "/srv/sg-7/new", files: []string{".env", "xenv"}, want: []string{".env", "xenv"}},
+			{name: "multiple matches into the home directory as ./", pattern: "*.sg9", dst: "./",
+				listDir: "a.sg9 b.sg9", files: []string{"a.sg9", "b.sg9"}, want: []string{"a.sg9", "b.sg9"}},
+			{name: "multiple matches into the root directory", pattern: "*.sg10", dst: "/",
+				listDir: "/a.sg10 /b.sg10", files: []string{"a.sg10", "b.sg10"}, want: []string{"/a.sg10", "/b.sg10"}},
 			{name: "multiple matches with a failed move", pattern: "*.yml", dst: "/srv/sg-8", prep: "sudo mkdir -p /srv/sg-8/a.yml/keep",
 				files: []string{"a.yml", "b.yml"}, wantErr: "can't move file"},
 		}
@@ -569,7 +574,7 @@ func Test_execCmd(t *testing.T) {
 				for _, f := range tt.files {
 					require.NoError(t, os.WriteFile(filepath.Join(dir, f), []byte("content of "+f), 0o600))
 				}
-				_, err := sess.Run(ctx, tt.prep, nil)
+				_, err := sess.Run(ctx, cmp.Or(tt.prep, "true"), nil)
 				require.NoError(t, err)
 
 				ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{
@@ -587,7 +592,10 @@ func Test_execCmd(t *testing.T) {
 				assert.ElementsMatch(t, tt.want, out)
 			})
 		}
-		_, err := sess.Run(ctx, "test ! -e spot-pwned", nil)
+		out, err := sess.Run(ctx, "ls -1dA /.spot-* 2>/dev/null || true", nil)
+		require.NoError(t, err)
+		assert.Empty(t, out, "no staging directory in the root")
+		_, err = sess.Run(ctx, "test ! -e spot-pwned", nil)
 		assert.NoError(t, err, "a matched file name must not run as a command")
 	})
 

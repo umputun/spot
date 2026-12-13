@@ -558,7 +558,7 @@ func TestProcess_RunWithSudo(t *testing.T) {
 		assert.Equal(t, 1, res.Commands)
 		assert.Equal(t, 1, res.Hosts)
 		assert.Contains(t, outWriter.String(), " > sudo find '/tmp/.spot-", "files were copied to /srv")
-		assert.Contains(t, outWriter.String(), `/srv' -mindepth 1 -maxdepth 1 -exec sh -c 'mv -f -- "$@" "$0"' /srv '{}' +`,
+		assert.Contains(t, outWriter.String(), `/files' -mindepth 1 -maxdepth 1 -exec sh -c 'mv -f -- "$@" "$0"' /srv '{}' +`,
 			"files were copied to /srv")
 		assert.Contains(t, outWriter.String(), " > sudo rmdir '/tmp/.spot-", "an unmoved file fails the copy")
 		assert.Contains(t, outWriter.String(), "deleted recursively /tmp/.spot-", "tmp dir was removed")
