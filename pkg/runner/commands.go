@@ -569,10 +569,7 @@ func (ec *execCmd) Wait(ctx context.Context) (resp execCmdResp, err error) {
 	resp.details = fmt.Sprintf(" {wait: %s, timeout: %v, duration: %v}",
 		c, timeout.Truncate(100*time.Millisecond), duration.Truncate(100*time.Millisecond))
 
-	waitCmd := c // single line wait already has sh -c
-	if single == "" {
-		waitCmd = fmt.Sprintf("%s -c %q", ec.shell(), c) // run wait script in a shell
-	}
+	waitCmd := c // both forms prepScript returns already start with "<shell> -c"
 	if ec.cmd.Options.Sudo {
 		resp.details = fmt.Sprintf(" {wait: %s, timeout: %v, duration: %v, sudo: true}",
 			c, timeout.Truncate(100*time.Millisecond), duration.Truncate(100*time.Millisecond))
@@ -807,9 +804,6 @@ func (ec *execCmd) checkCondition(ctx context.Context) (bool, error) {
 	}()
 
 	if ec.cmd.Options.Sudo { // command's sudo also applies to condition script
-		if single == "" { // single line condition already has sh -c
-			c = fmt.Sprintf("%s -c %q", ec.shell(), c)
-		}
 		c = ec.wrapWithSudo(c)
 	}
 

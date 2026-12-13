@@ -857,6 +857,22 @@ func Test_execCmd(t *testing.T) {
 		assert.Equal(t, " {script: /bin/sh -c 'echo condition true', sudo: true}", resp.details)
 	})
 
+	t.Run("multiline condition, sudo only", func(t *testing.T) {
+		for _, tt := range []struct {
+			sudo bool
+			want string
+		}{
+			{sudo: false, want: " {skip: test}"},
+			{sudo: true, want: " {script: /bin/sh -c 'echo condition true', sudo: true}"},
+		} {
+			ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Condition: "true\ntest -r /etc/shadow",
+				Script: "echo condition true", Name: "test", Options: config.CmdOptions{Sudo: tt.sudo}}}
+			resp, err := ec.Script(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, resp.details)
+		}
+	})
+
 	t.Run("condition true inverted", func(t *testing.T) {
 		_, err := sess.Run(ctx, "sudo touch /srv/test.condition", nil)
 		require.NoError(t, err)
@@ -1584,6 +1600,19 @@ func Test_execLine(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"existing-key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 testkey@example.com"}, out)
 	})
+}
+
+func Test_execCmd_WaitLocalMultiline(t *testing.T) {
+	for _, sshShell := range []string{"", "/bin/sh"} {
+		t.Run("ssh shell "+sshShell, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"}, sshShell: sshShell,
+				cmd: config.Cmd{Options: config.CmdOptions{Local: true}, Wait: config.WaitInternal{
+					Command: "true\necho ready", Timeout: time.Second, CheckDuration: 50 * time.Millisecond}}}
+			_, err := ec.Wait(context.Background())
+			require.NoError(t, err)
+		})
+	}
 }
 
 func Test_execCmdWithTmp(t *testing.T) {
