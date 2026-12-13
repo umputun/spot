@@ -559,10 +559,10 @@ func TestExecuter_ConnectCanceled(t *testing.T) {
 }
 
 func TestExecuter_Run(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second*10)
-	defer cancel()
 	hostAndPort, teardown := startTestContainer(t)
 	defer teardown()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second*10)
+	defer cancel()
 
 	logs := MakeLogs(true, false, nil)
 	c, err := NewConnector("testdata/test_ssh_key", time.Second*10, logs)
@@ -1251,7 +1251,6 @@ func startTestContainer(t *testing.T) (hostAndPort string, teardown func()) {
 	require.NoError(t, err)
 
 	req := testcontainers.ContainerRequest{
-		AlwaysPullImage:    true,
 		Image:              "lscr.io/linuxserver/openssh-server:latest",
 		ExposedPorts:       []string{"2222/tcp"},
 		HostConfigModifier: testport.Bind(t, "2222/tcp"),
