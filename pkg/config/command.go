@@ -114,8 +114,8 @@ type LineInternal struct {
 }
 
 // GetScript returns a script string and an io.Reader based on the command being single line or multiline.
-// env has the variables to export as NAME="value", ready for the shell. render fills in the template variables of the
-// script, neither env nor the secrets go through it.
+// env has the variables to export as NAME="value", ready for the shell, Environment is not read here.
+// render fills in the template variables of the script, neither env nor the secrets go through it.
 func (cmd *Cmd) GetScript(env []string, render func(string) string) (command string, rdr io.Reader) {
 	if cmd.Script == "" {
 		return "", nil

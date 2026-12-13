@@ -913,7 +913,7 @@ type templater struct {
 	captured map[string]bool // names in env with a value from a command's output, nothing is filled in inside it
 	task     *config.Task
 	err      error
-	braced   string // a name left to the shell as ${NAME}, set while the text is filled in
+	fishErr  string // why fish can't read the text, set while the text is filled in
 }
 
 // predefinedVars are the variables set by spot, they win over the same names in env
@@ -923,7 +923,7 @@ var predefinedVars = []string{"SPOT_REMOTE_HOST", "SPOT_REMOTE_NAME", "SPOT_COMM
 // fillMode defines how values go into the text
 type fillMode struct {
 	escape   func(string) string // escapes a value for the place it goes to
-	literal  bool                // the text doesn't go to a shell, so it needs no shell escapes or braces
+	literal  bool                // the text is quoted later, so it needs no shell escapes or braces
 	exported bool                // the text runs after the exports, so the shell knows the names that refer to themselves
 }
 
@@ -948,7 +948,7 @@ func (tm *templater) applyScript(inp string) string {
 	return tm.fill(inp, fillMode{escape: asIs, exported: true})
 }
 
-// exports returns the environment as NAME="value", ready for the shell. a name goes after the names its value refers to.
+// exports returns the environment as NAME="value", ready for the shell
 func (tm *templater) exports() []string {
 	quote := func(s string) string {
 		res := strconv.Quote(s)
@@ -960,13 +960,16 @@ func (tm *templater) exports() []string {
 		val := quote(tm.env[name])
 		if tm.configured(name) {
 			val = tm.fill(tm.env[name], fillMode{escape: quote, exported: true}, name)
+		} else if strings.Contains(val, "${") {
+			tm.fishErr = fmt.Sprintf("fish can't read ${ in the value of %s", name)
 		}
 		res = append(res, tm.apply(name)+`="`+val+`"`)
 	}
 	return res
 }
 
-// envOrder returns the names from env, each one after the names its value refers to and otherwise sorted.
+// envOrder returns the names from env, sorted. a name with a value that refers to itself goes ahead of the values that
+// use it, as they get its name and not the value.
 // loop is the first chain of different names that refer to each other, such as "A -> B -> A".
 func (tm *templater) envOrder() (names []string, loop string) {
 	done := make(map[string]bool)
@@ -981,14 +984,22 @@ func (tm *templater) envOrder() (names []string, loop string) {
 		if done[name] {
 			return
 		}
-		for _, ref := range tm.refs(name) {
+		refs := tm.refs(name)
+		for _, ref := range refs {
 			visit(ref, append(parents, name))
 		}
 		done[name] = true
-		names = append(names, name)
+		if slices.Contains(refs, name) {
+			names = append(names, name)
+		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(tm.env)) {
+	sorted := slices.Collect(maps.Keys(tm.env))
+	slices.SortFunc(sorted, func(a, b string) int { return strings.Compare(a+"=", b+"=") }) // DB="${DB1:-x}" goes after DB1
+	for _, name := range sorted {
 		visit(name, nil)
+		if !slices.Contains(names, name) {
+			names = append(names, name)
+		}
 	}
 	return names, loop
 }
@@ -1025,7 +1036,7 @@ func (tm *templater) fill(inp string, mode fillMode, parents ...string) string {
 				p.text = "${" + p.name + "}" // or the next value becomes a part of the name
 			}
 			if strings.HasPrefix(p.text, "${") {
-				tm.braced = p.name
+				tm.fishErr = fmt.Sprintf("fish can't read ${%s}, use $%s with no letter, digit or _ right after it", p.name, p.name)
 			}
 		}
 		res.WriteString(p.text)
@@ -1044,6 +1055,8 @@ func (tm *templater) expand(inp string, mode fillMode, parents []string) (res []
 	for _, p := range tm.split(inp) {
 		val, singleQuoted := strings.CutPrefix(tm.env[p.name], sqMarker)
 		switch {
+		case p.name == "" && len(parents) > 1:
+			add(p.text) // a value used in another one goes there as it goes into a script, with its quotes and "\$" kept
 		case p.name == "":
 			add(mode.escape(p.text))
 		case p.name == "SPOT_ERROR" && len(parents) > 0:
@@ -1069,7 +1082,7 @@ func (tm *templater) expand(inp string, mode fillMode, parents []string) (res []
 
 // split cuts inp into references to known names, written as $NAME, ${NAME} or {NAME}, and the text between them
 func (tm *templater) split(inp string) (res []part) {
-	names := slices.AppendSeq(slices.Clone(predefinedVars), maps.Keys(tm.env))
+	names := slices.Concat(predefinedVars, slices.Sorted(maps.Keys(tm.env)))
 	reference := func(s string) (res part) {
 		for _, name := range names {
 			for _, ref := range []string{"${" + name + "}", "{" + name + "}", "$" + name} {
@@ -1141,13 +1154,13 @@ func (ec *execCmd) templater() *templater {
 
 var fishRe = regexp.MustCompile(`(^|[/!\s])fish(\s|$)`)
 
-// checkFish fails a command that runs in fish, by its shell or shebang, with a name left to the shell in braces.
+// checkFish fails a command that runs in fish, by its shell or shebang, with a name in braces in the text.
 // fish doesn't read ${NAME}, and fish 3 reports success for a single-line command it refused to run.
 func (ec *execCmd) checkFish(tmpl *templater, shell string) error {
-	if tmpl.braced == "" || !fishRe.MatchString(shell) {
+	if tmpl.fishErr == "" || !fishRe.MatchString(shell) {
 		return nil
 	}
-	return ec.errorFmt("fish can't read ${%s}, use $%s with no letter, digit or _ right after it", tmpl.braced, tmpl.braced)
+	return ec.errorFmt("%s", tmpl.fishErr)
 }
 
 func (ec *execCmd) uniqueTmp(defaultPrefix string) string {

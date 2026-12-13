@@ -994,7 +994,13 @@ func TestProcess_RunEnvReferences(t *testing.T) {
 		{name: "one reference single quotes", cmds: `{script: "echo '$FOO' >> OUT", env: {BAR: yyy, FOO: xxx$BAR}}`, want: "xxxyyy"},
 		{name: "chain in the environment", cmds: `{script: "printenv A >> OUT", env: {A: x$B, B: "y${C}", C: "{D}z", D: d}}`, want: "xydz"},
 		{name: "chain in a script file", cmds: `{script: "printenv A >> OUT\necho '$A' >> OUT", env: {A: x$B, B: y$C, C: z}}`, want: "xyz\nxyz"},
-		{name: "quotes in a nested value", cmds: `{script: "printenv A >> OUT", env: {A: "x$B", B: "y\"z"}}`, want: `xy"z`},
+		{name: "escaped dollar in a nested value", cmds: `{script: "printenv A >> OUT; echo \"$A\" >> OUT", env: {A: "u:$B@h", B: 'p\$x'}}`,
+			want: "u:p$x@h\nu:p$x@h"},
+		{name: "quoted substitution in a nested value", cmds: `{script: "printenv A >> OUT", env: {A: "x$B", B: '$(echo "a  b")'}}`, want: "xa  b"},
+		{name: "two lines in a nested value", cmds: `{script: "printenv A >> OUT", env: {A: "x$B", B: "l1\nl2"}}`, want: "xl1\nl2"},
+		{name: "default in a value used by another", cmds: `{script: "printenv DB >> OUT", env: {A: "$DB", DB: "${DB1:-local}", DB1: remote}}`,
+			want: "remote"},
+		{name: "default from a longer name", cmds: `{script: "printenv DB >> OUT", env: {DB: "${DB1:-local}", DB1: remote}}`, want: "remote"},
 		{name: "adjacent references", cmds: `{script: "echo '$A$A$B' >> OUT", env: {A: a, B: b}}`, want: "aab"},
 		{name: "built-in in a value copy", cmds: `{script: "echo hi > OUT.src"}, {copy: {src: OUT.src, dst: OUT.$A}, env: {A: "{SPOT_TASK}"}}, ` +
 			`{script: "cat OUT.t1 >> OUT"}`, want: "hi"},
@@ -1024,6 +1030,12 @@ func TestProcess_RunEnvReferences(t *testing.T) {
 			`{script: "cat 'OUT.v-{NAME}' >> OUT"}`, want: "hi"},
 		{name: "captured text list copy", cmds: capture + `{script: "echo hi > OUT.src"}, {copy: [{src: OUT.src, dst: OUT.$CAP}], env: {NAME: n}}, ` +
 			`{script: "cat 'OUT.v-{NAME}' >> OUT"}`, want: "hi"},
+		{name: "captured quotes in another value", cmds: `{script: "export H='p\"\\q'"}, {script: "printenv F >> OUT", env: {F: "pre-$H"}}`,
+			want: `pre-p"\q`},
+		{name: "captured text list delete", cmds: capture + `{script: "touch OUT.v-n 'OUT.v-{NAME}'"}, {delete: [{path: "OUT.$CAP"}], env: {NAME: n}}, ` +
+			`{script: "ls OUT.* | sed 's/.*out.//' >> OUT"}`, want: "v-n"},
+		{name: "captured text list sync", cmds: capture + `{script: "mkdir OUT.src; touch OUT.src/f"}, ` +
+			`{sync: [{src: OUT.src, dst: "OUT.$CAP"}], env: {NAME: n}}, {script: "ls 'OUT.v-{NAME}' >> OUT"}`, want: "f"},
 		{name: "captured dollar in another value", cmds: `{script: "export H='p$X'"}, {script: "printenv F >> OUT; echo \"$F\" >> OUT", ` +
 			`env: {F: "pre-$H-$Y", X: BAD, Y: y}}`, want: "pre-p$X-y\npre-p$X-y"},
 		{name: "captured dollar line", cmds: `{script: "echo a > OUT"}, {script: "export H='p$X'"}, ` +

@@ -227,13 +227,18 @@ func Test_templaterApply(t *testing.T) {
 func Test_templaterOrder(t *testing.T) {
 	tmpl := templater{task: &config.Task{}, captured: map[string]bool{"CAP": true}, env: map[string]string{
 		"A": "x$B", "B": "{C}y", "C": "c${D}", "D": "d", "CAP": "v-{D}$A", "E": "$CAP-$D", "Q": sqMarker + "p$D", "R": "\"$Q$A",
-		"P": "$P:/opt", "N": "{P}/n", "S": "$P$D"}}
-	const exports = `D="d"; C="cd"; B="cdy"; A="xcdy"; CAP="v-{D}$A"; E="v-{D}$A-d"; P="$P:/opt"; N="${P}/n"; ` +
-		`Q="__SQ__:p$D"; R="\"p\$Dxcdy"; S="${P}d"`
+		"P": "$P:/opt", "N": "{P}/n", "S": "$P$D", "T": "$U", "U": "$Q$A$S"}}
+	const exports = `A="xcdy"; B="cdy"; C="cd"; CAP="v-{D}$A"; D="d"; E="v-{D}$A-d"; P="$P:/opt"; N="${P}/n"; ` +
+		`Q="__SQ__:p$D"; R="\"p\$Dxcdy"; S="${P}d"; T="p\$Dxcdy${P}d"; U="p\$Dxcdy${P}d"`
 	for range 100 {
 		require.Equal(t, exports, strings.Join(tmpl.exports(), "; "))
 		require.Equal(t, `xcdy v-{D}$A-d "p\$Dxcdy ${P}/n ${P}d $P`, tmpl.applyScript("$A $E $R $N $S $P"))
 		require.Equal(t, `xcdy v-{D}$A-d "p$Dxcdy $P:/opt/n $P:/optd`, tmpl.applyLiteral("$A $E $R $N $S"))
+	}
+
+	tmpl.env = map[string]string{"KEY": "FOO", "{KEY}": "bar"}
+	for range 100 {
+		require.Equal(t, "FOO", tmpl.apply("${KEY}"))
 	}
 
 	tmpl.env = map[string]string{"P": "$P$S", "S": "tail"}
@@ -1844,8 +1849,6 @@ func Test_execCmd_checkFish(t *testing.T) {
 		{name: "braces added next to a value", shell: "fish", fails: true,
 			cmd: config.Cmd{Script: "echo $P$S", Environment: map[string]string{"P": "$P:/opt", "S": "tail"}}},
 		{name: "braces in a removed comment", shell: "fish", cmd: config.Cmd{Script: "echo ok # {P}", Environment: self}},
-		{name: "braces in captured text", shell: "fish", cmd: config.Cmd{Script: "echo '$CAP'", Captured: map[string]bool{"CAP": true},
-			Environment: map[string]string{"P": "$P:/opt", "CAP": "${P}"}}},
 		{name: "fish shebang", shell: "/bin/sh", cmd: config.Cmd{Script: "#!/usr/bin/env fish\necho ${P}", Environment: self}, fails: true},
 		{name: "no braces", shell: "fish", cmd: config.Cmd{Script: "echo $P", Environment: self}},
 		{name: "braces of another name", shell: "fish", cmd: config.Cmd{Script: "echo ${V}", Environment: map[string]string{"V": "v"}}},
@@ -1886,8 +1889,19 @@ func Test_execCmd_checkFishLocalSh(t *testing.T) {
 	require.ErrorContains(t, err, "fish can't read ${P}")
 
 	ec.cmd.LocalShell, ec.cmd.Condition = "/bin/sh", ""
-	_, _, _, err = ec.prepScript(t.Context(), &templater{braced: "P"}, "/bin/sh -c 'true'", nil)
+	_, _, _, err = ec.prepScript(t.Context(), &templater{fishErr: "failed"}, "/bin/sh -c 'true'", nil)
 	require.NoError(t, err)
+}
+
+func Test_execCmd_checkFishCaptured(t *testing.T) {
+	t.Setenv("SHELL", "/usr/bin/fish")
+	for _, val := range []string{"${NAME}", sqMarker + "a${NAME}"} {
+		ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"},
+			cmd: config.Cmd{Name: "test", Echo: "ran", Condition: "! true", Captured: map[string]bool{"CAP": true},
+				Environment: map[string]string{"CAP": val, "NAME": "n"}, Options: config.CmdOptions{Local: true}}}
+		_, err := ec.Echo(t.Context())
+		require.ErrorContains(t, err, "fish can't read ${ in the value of CAP")
+	}
 }
 
 func Test_execCmd_EmptyCondition(t *testing.T) {
