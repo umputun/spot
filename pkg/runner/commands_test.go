@@ -600,6 +600,49 @@ func Test_execCmd(t *testing.T) {
 		assert.NoError(t, err, "a matched file name must not run as a command")
 	})
 
+	t.Run("copy with sudo and a space in dst", func(t *testing.T) {
+		defer sess.Run(ctx, "sudo rm -rf /srv/sp /srv/b", nil)
+		dir := t.TempDir()
+		for _, f := range []string{"a.txt", "b.txt"} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, f), []byte(f), 0o600))
+		}
+		tbl := []struct {
+			name, src, dst string
+			refused        bool
+		}{
+			{name: "single file", src: "a.txt", dst: "/srv/sp/a b/one", refused: true},
+			{name: "several files", src: "*.txt", dst: "/srv/sp/a b", refused: true},
+			{name: "space with a variable", src: "a.txt", dst: "$HOME/a b", refused: true},
+			{name: "space after a braced variable", src: "*.txt", dst: "${HOME}/a b/", refused: true},
+			{name: "space in a default value", src: "*.txt", dst: "${NOPE:-/srv/sp/a b}", refused: true},
+			{name: "space after an escaped one", src: "*.txt", dst: `/srv/sp/a\ b/c d/`, refused: true},
+			{name: "space after a quoted part", src: "*.txt", dst: `"/srv/sp"/a b/`, refused: true},
+			{name: "escaped, single file", src: "a.txt", dst: `/srv/sp/a\ b/one`},
+			{name: "escaped, several files", src: "*.txt", dst: `/srv/sp/c\ d`},
+			{name: "quoted", src: "a.txt", dst: `"/srv/sp/a b/two"`},
+			{name: "spaces around", src: "a.txt", dst: " /srv/sp/three "},
+			{name: "space in a quoted default value", src: "a.txt", dst: `${NOPE:-"/srv/sp/a b/three"}`},
+			{name: "space inside a substitution", src: "a.txt", dst: "/srv/sp/$(echo four)${NOPE:-a}"},
+		}
+		_, err := sess.Run(ctx, `sudo mkdir -p "/srv/sp/a b"`, nil)
+		require.NoError(t, err)
+		for _, tt := range tbl {
+			t.Run(tt.name, func(t *testing.T) {
+				ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Options: config.CmdOptions{Sudo: true},
+					Copy: config.CopyInternal{Source: filepath.Join(dir, tt.src), Dest: tt.dst, Direction: "push"}}}
+				_, err := ec.Copy(ctx)
+				if tt.refused {
+					require.ErrorContains(t, err, "escape the space")
+					return
+				}
+				require.NoError(t, err)
+			})
+		}
+		out, err := sess.Run(ctx, "sudo find /srv/sp /srv/b -type f 2>/dev/null | sort", nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"/srv/sp/a b/one", "/srv/sp/a b/three", "/srv/sp/a b/two", "/srv/sp/c d/a.txt", "/srv/sp/c d/b.txt", "/srv/sp/foura", "/srv/sp/three"}, out)
+	})
+
 	t.Run("wait done with sudo", func(t *testing.T) {
 		time.AfterFunc(time.Second, func() {
 			_, _ = sess.Run(ctx, "sudo touch /srv/wait.done", nil)

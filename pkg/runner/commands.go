@@ -30,6 +30,10 @@ const setVarPrefix = "setvar "
 // sqMarker starts a variable's value that the script set in single quotes, so its "$" is literal.
 const sqMarker = "__SQ__:"
 
+// shellProtectedRe matches the parts of a path where a space is not a separator: an escaped character, a quoted
+// string and a command substitution, which fish writes without "$". an unquoted ${NAME:-a b} can split.
+var shellProtectedRe = regexp.MustCompile(`\\.|'[^']*'|"(?:\\.|[^"\\])*"|\([^)]*\)|` + "`[^`]*`")
+
 // isSetVarLine reports whether a script output line carries such a variable. It is both the
 // executor's line filter and the parse loop's guard, so the two cannot drift apart.
 func isSetVarLine(line string) bool { return strings.HasPrefix(line, setVarPrefix) }
@@ -253,6 +257,12 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 			resp.details = fmt.Sprintf(" {copy: %s -> %s, chmod: +x}", src, dst)
 		}
 		return resp, nil
+	}
+
+	// dst goes unquoted into mv and mkdir, so the shell can expand ~ and variables in it. it would also split dst on
+	// a space, and mv could report success with the files in another place
+	if strings.ContainsAny(shellProtectedRe.ReplaceAllString(strings.TrimSpace(dst), ""), " \t\n") {
+		return resp, ec.errorFmt("can't copy %s to %s with sudo: escape the space in destination %q with a backslash", src, ec.hostAddr, dst)
 	}
 
 	// if sudo is set, we need to upload the file to a temporary directory and move it to the final destination
