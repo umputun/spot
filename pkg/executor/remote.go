@@ -560,6 +560,7 @@ func (ex *Remote) sftpUpload(ctx context.Context, req sftpReq) error {
 		req.remoteFile = strings.TrimRight(req.remoteFile, "/") + "/" + filepath.Base(req.localFile)
 		remoteFi, err = sftpClient.Stat(req.remoteFile)
 	}
+	isNew := errors.Is(err, os.ErrNotExist)
 	mode := inpFi.Mode()
 	if req.chmodX {
 		mode |= 0o111
@@ -596,6 +597,12 @@ func (ex *Remote) sftpUpload(ctx context.Context, req sftpReq) error {
 			_ = remoteFh.Close()
 		}
 	}()
+
+	if isNew { // the server applies its own umask, which would let others read a private file during the copy
+		if err = remoteFh.Chmod(0o600); err != nil {
+			return fmt.Errorf("failed to restrict permissions on remote file %q: %v", req.remoteFile, err)
+		}
+	}
 
 	errCh := make(chan error, 1)
 	go func() {

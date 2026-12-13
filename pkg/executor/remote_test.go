@@ -1036,6 +1036,43 @@ func TestRemote_WritePrivateFileStaging(t *testing.T) {
 	})
 }
 
+func TestRemote_UploadModeDuringCopy(t *testing.T) {
+	tbl := []struct {
+		name         string
+		existing     os.FileMode
+		mode, during os.FileMode
+	}{
+		{name: "new private file", mode: 0o600, during: 0o600},
+		{name: "new executable", mode: 0o755, during: 0o600},
+		{name: "existing file keeps its mode until the end", existing: 0o640, mode: 0o755, during: 0o640},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := &testSFTPDir{root: t.TempDir()}
+			src, dst := filepath.Join(t.TempDir(), "src"), filepath.Join(dir.root, "dst")
+			require.NoError(t, os.WriteFile(src, []byte("content"), 0o600))
+			require.NoError(t, os.Chmod(src, tt.mode))
+			if tt.existing != 0 {
+				require.NoError(t, os.WriteFile(dst, []byte("old"), 0o600))
+				require.NoError(t, os.Chmod(dst, tt.existing))
+			}
+			dir.onWrite = func(file string) {
+				fi, err := os.Stat(file)
+				if assert.NoError(t, err) {
+					assert.Equal(t, tt.during, fi.Mode().Perm())
+				}
+			}
+			require.NoError(t, dir.connect(t).Upload(t.Context(), src, dst, nil))
+			content, err := os.ReadFile(dst)
+			require.NoError(t, err)
+			assert.Equal(t, "content", string(content))
+			fi, err := os.Stat(dst)
+			require.NoError(t, err)
+			assert.Equal(t, tt.mode, fi.Mode().Perm())
+		})
+	}
+}
+
 func TestRemote_HostVerified(t *testing.T) {
 	hostKey := hostSigner(t, "ed25519")
 	addr := startTestSSHServer(t, hostKey)
@@ -1301,8 +1338,15 @@ func (d *testSFTPDir) Fileread(*sftp.Request) (io.ReaderAt, error) {
 	return nil, sftp.ErrSSHFxOpUnsupported
 }
 
-func (d *testSFTPDir) Filelist(*sftp.Request) (sftp.ListerAt, error) {
-	return nil, sftp.ErrSSHFxOpUnsupported
+func (d *testSFTPDir) Filelist(r *sftp.Request) (sftp.ListerAt, error) {
+	if r.Method != "Stat" {
+		return nil, sftp.ErrSSHFxOpUnsupported
+	}
+	fi, err := os.Stat(r.Filepath)
+	if err != nil {
+		return nil, err
+	}
+	return testSFTPStat{fi}, nil
 }
 
 func (d *testSFTPDir) Filewrite(r *sftp.Request) (io.WriterAt, error) {
@@ -1324,6 +1368,9 @@ func (d *testSFTPDir) Filecmd(r *sftp.Request) error {
 	case "Mkdir":
 		return os.Mkdir(r.Filepath, 0o755)
 	case "Setstat":
+		if !r.AttrFlags().Permissions {
+			return nil
+		}
 		return os.Chmod(r.Filepath, r.Attributes().FileMode())
 	case "Remove", "Rmdir":
 		return os.Remove(r.Filepath)
@@ -1343,6 +1390,15 @@ func (d *testSFTPDir) PosixRename(r *sftp.Request) error {
 		d.onRenamed()
 	}
 	return nil
+}
+
+type testSFTPStat struct{ os.FileInfo }
+
+func (s testSFTPStat) ListAt(list []os.FileInfo, off int64) (int, error) {
+	if off > 0 {
+		return 0, io.EOF
+	}
+	return copy(list, []os.FileInfo{s.FileInfo}), io.EOF
 }
 
 type testSFTPFile struct {
