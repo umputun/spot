@@ -661,6 +661,11 @@ The command also supports glob patterns in \f[CR]src\f[R] field.
 For push, \f[CR]dst\f[R] is a directory when it ends with \f[CR]/\f[R],
 is an existing directory, or \f[CR]src\f[R] matches several files;
 otherwise the single file is written as \f[CR]dst\f[R].
+With \f[CR]sudo\f[R], a push passes \f[CR]dst\f[R] through the remote
+shell, so a space in it has to be escaped, like
+\f[CR]dst: \(aq/srv/my\(rs app/conf.yml\(aq\f[R].
+Without \f[CR]sudo\f[R], \f[CR]dst\f[R] is used as it is, like
+\f[CR]dst: \(dq/srv/my app/conf.yml\(dq\f[R].
 .PP
 Copy command performs a quick check to see if the file already exists on
 the destination with the same size and modification time, and skips the

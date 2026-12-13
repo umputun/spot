@@ -31,8 +31,10 @@ const setVarPrefix = "setvar "
 const sqMarker = "__SQ__:"
 
 // shellProtectedRe matches the parts of a path where a space is not a separator: an escaped character, a quoted
-// string and a command substitution, which fish writes without "$". an unquoted ${NAME:-a b} can split.
-var shellProtectedRe = regexp.MustCompile(`\\.|'[^']*'|"(?:\\.|[^"\\])*"|\([^)]*\)|` + "`[^`]*`")
+// string (with "\'" inside for fish) and a command substitution, which can hold another one and which fish writes
+// without "$". an unquoted ${NAME:-a b} can split.
+var shellProtectedRe = regexp.MustCompile(
+	`\\.|'(?:\\'|[^'])*'|"(?:\\.|[^"\\])*"|\((?:[^()]|\([^()]*\))*\)|` + "`[^`]*`")
 
 // isSetVarLine reports whether a script output line carries such a variable. It is both the
 // executor's line filter and the parse loop's guard, so the two cannot drift apart.

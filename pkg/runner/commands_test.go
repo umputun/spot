@@ -623,6 +623,8 @@ func Test_execCmd(t *testing.T) {
 			{name: "spaces around", src: "a.txt", dst: " /srv/sp/three "},
 			{name: "space in a quoted default value", src: "a.txt", dst: `${NOPE:-"/srv/sp/a b/three"}`},
 			{name: "space inside a substitution", src: "a.txt", dst: "/srv/sp/$(echo four)${NOPE:-a}"},
+			{name: "nested substitution", src: "a.txt", dst: "/srv/sp/$(basename $(echo x/five.d) .d)"},
+			{name: "escaped apostrophe", src: "a.txt", dst: `'/srv/sp/a b/o'\''s six'`},
 		}
 		_, err := sess.Run(ctx, `sudo mkdir -p "/srv/sp/a b"`, nil)
 		require.NoError(t, err)
@@ -640,7 +642,7 @@ func Test_execCmd(t *testing.T) {
 		}
 		out, err := sess.Run(ctx, "sudo find /srv/sp /srv/b -type f 2>/dev/null | sort", nil)
 		require.NoError(t, err)
-		assert.Equal(t, []string{"/srv/sp/a b/one", "/srv/sp/a b/three", "/srv/sp/a b/two", "/srv/sp/c d/a.txt", "/srv/sp/c d/b.txt", "/srv/sp/foura", "/srv/sp/three"}, out)
+		assert.Equal(t, []string{"/srv/sp/a b/o's six", "/srv/sp/a b/one", "/srv/sp/a b/three", "/srv/sp/a b/two", "/srv/sp/c d/a.txt", "/srv/sp/c d/b.txt", "/srv/sp/five", "/srv/sp/foura", "/srv/sp/three"}, out)
 	})
 
 	t.Run("wait done with sudo", func(t *testing.T) {
@@ -2584,4 +2586,20 @@ func TestProcessRegisterWithTemplateVars(t *testing.T) {
 		assert.Equal(t, "env-value", resp.vars["VAR_production"])
 		assert.Equal(t, "env-value", resp.registered["VAR_production"], "Should match processed register var with ENV substitution")
 	})
+}
+
+func Test_shellProtectedRe(t *testing.T) {
+	tbl := []struct{ name, dst, left string }{
+		{name: "plain", dst: "/srv/a b", left: "/srv/a b"},
+		{name: "apostrophe in fish quotes", dst: `'/srv/owner\'s files/x'`, left: ""},
+		{name: "apostrophe in posix quotes", dst: `'/srv/owner'\''s files/x'`, left: ""},
+		{name: "posix quotes end at a backslash", dst: `'/srv/a\' b`, left: " b"},
+		{name: "fish substitution", dst: "/srv/(echo a b)/x", left: "/srv//x"},
+		{name: "nested substitution", dst: `/srv/$(printf '%s/%s' "$(pwd)" rel)/x y`, left: "/srv/$/x y"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.left, shellProtectedRe.ReplaceAllString(tt.dst, ""))
+		})
+	}
 }
