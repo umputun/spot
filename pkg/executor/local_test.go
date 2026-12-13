@@ -38,6 +38,18 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, []string{"hello world"}, out)
 	})
 
+	t.Run("quoted command with sh -c, success", func(t *testing.T) {
+		out, e := l.Run(ctx, `sh -c 'echo '\''a  b'\''; echo "it'\''s"; printf %s '\''c'\\'.d'\'''`, nil)
+		require.NoError(t, e)
+		assert.Equal(t, []string{"a  b", "it's", `c\.d`}, out)
+	})
+
+	t.Run("sh -c with quotes that are not escaped, success", func(t *testing.T) {
+		out, e := l.Run(ctx, "sh -c 'echo 'hello  world''", nil)
+		require.NoError(t, e)
+		assert.Equal(t, []string{"hello  world"}, out)
+	})
+
 	t.Run("single line out fail", func(t *testing.T) {
 		_, e := l.Run(ctx, "nonexistent-command", nil)
 		require.Error(t, e)

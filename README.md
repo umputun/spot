@@ -707,7 +707,9 @@ For single-line scripts, they are executed directly inside the shell with the op
         script: ls -laR /tmp
         env: {FOO: bar, BAR: qux} 
 ```        
-this will be executed as: `FOO='bar' BAR='qux'ls -laR /tmp FOO=bar BAR=qux` inside the shell on the remote host(s), i.e. `sh -c "FOO='bar' BAR='qux'ls -laR /tmp FOO=bar BAR=qux"`.
+this will be executed on the remote host(s) as: `/bin/sh -c 'export BAR="qux"; export FOO="bar"; ls -laR /tmp'`.
+
+Quotes in the command reach that shell as written, so `awk '{print $2}'` and `echo "it's"` need no extra escaping, and `echo '$HOME'` prints `$HOME`, unless `HOME` is set in `env` and Spot substitutes it. The same applies to single-line `cond` and `wait` commands. The output of `-v` and `--dbg` shows the quotes of such a command escaped, as they are sent to the host.
 
 **Multi-line Script Execution**
 
@@ -898,6 +900,7 @@ Spot performs its own simple variable substitution before executing a command. I
 This means:
 - **Simple replacement:** `VAR: world` in a script `echo "Hello, $VAR"` becomes `echo "Hello, world"`.
 - **Composition:** You can build variables from others: `env: {BAR: yyy, FOO: xxx$BAR}` will result in `FOO` being `xxxyyy`.
+- **Secrets are not substituted:** Spot doesn't replace anything in the exports it builds from `options.secrets`, even when a value has text like `$VAR` or `{VAR}` in it. A secret that a script exports under another name is an ordinary variable for the next commands.
 - **Shell still runs:** After Spot performs its substitution, the resulting string is executed by the shell. This means shell features like command substitution will still work, but they are interpreted by the shell, not by Spot. For example: `env: {FOO: $(echo xxx)}` will result in `FOO` being `xxx` because the shell executes `$(echo xxx)`.
 
 Because Spot's substitution is literal, it can lead to unexpected behavior with special characters (like `$` in passwords or certain symbols in emojis). The shell might interpret these as part of its own syntax. To avoid this, **use single quotes for values that should be treated literally**, as explained in the [Special Characters in Variables](#special-characters-in-variables) section.

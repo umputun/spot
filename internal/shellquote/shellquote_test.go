@@ -30,3 +30,17 @@ func TestReachesShellUnchanged(t *testing.T) {
 		})
 	}
 }
+
+func TestUnquote(t *testing.T) {
+	for _, v := range []string{"", "plain", "'", `\`, `'a'`, `\a\`, `it's '\'' \\ "$x"`, "'\\'", "a\nb"} {
+		got, ok := Unquote("'" + Single(v) + "'")
+		assert.True(t, ok, v)
+		assert.Equal(t, v, got)
+	}
+
+	for _, v := range []string{"", "'", "a", "'a", "a'", `'echo 'a b''`, `'a'"'"'b'`, `'a'\$'b'`, `'a'\''`, `'a\b'`, `'a\b'\''c'`, `'a''b'`, `'a'\`} {
+		got, ok := Unquote(v)
+		assert.False(t, ok, v)
+		assert.Empty(t, got)
+	}
+}

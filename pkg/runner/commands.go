@@ -115,7 +115,7 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 	ecCopy := *ec
 	ecCopy.cmd = cmdCopy
 
-	single, multiRdr := ec.cmd.GetScript()
+	single, multiRdr := ec.cmd.GetScript(tmpl.apply)
 	c, scr, teardown, err := ec.prepScript(ctx, single, multiRdr)
 	if err != nil {
 		return resp, &execCmdErr{err: fmt.Errorf("can't prepare script on %s: %w", ec.hostAddr, err), exec: *ec}
@@ -316,13 +316,9 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 		mvCmd = fmt.Sprintf("mkdir -p %s\n%s", filepath.Dir(dst), mvCmd) // create directory before moving
 	}
 
-	c, _, _, err := ec.prepScript(ctx, mvCmd, nil)
-	if err != nil {
-		return resp, ec.errorFmt("can't prepare sudo moving command on %s: %w", ec.hostAddr, err)
-	}
-
 	// run move command with sudo
-	for line := range strings.SplitSeq(c, "\n") {
+	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
+	for line := range strings.SplitSeq(tmpl.apply(mvCmd), "\n") {
 		sudoMove := ec.wrapWithSudo(line)
 		if _, err := ec.exec.Run(ctx, sudoMove, discardOutput); err != nil {
 			return resp, ec.errorFmt("can't move file to %s: %w", ec.hostAddr, err)
@@ -551,7 +547,8 @@ func (ec *execCmd) MDelete(ctx context.Context) (resp execCmdResp, err error) {
 // Wait waits for a command to complete on a target hostAddr. It runs the command in a loop with a check duration
 // until the command succeeds or the timeout is exceeded.
 func (ec *execCmd) Wait(ctx context.Context) (resp execCmdResp, err error) {
-	single, multiRdr := ec.cmd.GetWait()
+	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
+	single, multiRdr := ec.cmd.GetWait(tmpl.apply)
 	c, script, teardown, err := ec.prepScript(ctx, single, multiRdr)
 	if err != nil {
 		return resp, ec.errorFmt("can't prepare script on %s: %w", ec.hostAddr, err)
@@ -626,7 +623,7 @@ func (ec *execCmd) Echo(ctx context.Context) (resp execCmdResp, err error) {
 		echoCmd = fmt.Sprintf("echo %q", echoCmd)
 	}
 	if ec.cmd.Options.Sudo {
-		echoCmd = ec.wrapWithSudo(fmt.Sprintf("%s -c '%s'", ec.shell(), echoCmd))
+		echoCmd = ec.wrapWithSudo(fmt.Sprintf("%s -c '%s'", ec.shell(), shellquote.Single(echoCmd)))
 	}
 	// empty lines carry nothing for the report and would show up as empty segments, so they are
 	// dropped before the executor retains them
@@ -804,7 +801,8 @@ func (ec *execCmd) checkCondition(ctx context.Context) (bool, error) {
 		return true, nil // no condition, always allow
 	}
 
-	single, multiRdr, inverted := ec.cmd.GetCondition()
+	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
+	single, multiRdr, inverted := ec.cmd.GetCondition(tmpl.apply)
 	c, _, teardown, err := ec.prepScript(ctx, single, multiRdr)
 	if err != nil {
 		return false, ec.errorFmt("can't prepare condition script on %s: %w", ec.hostAddr, err)
@@ -838,40 +836,26 @@ func (ec *execCmd) checkCondition(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-// prepScript prepares a script for execution. Script can be either a single command or a multiline script.
-// In case of a single command, it just applies templates to it. In case of a multiline script, it creates
-// a temporary file with the script chmod as +x and uploads to remote host to /tmp.
-// it also  returns a teardown function to remove the temporary file after the command execution.
+// prepScript passes a single-line command s through, or uploads the script from r to a temporary directory
+// and returns the command running it with the function that removes it.
 func (ec *execCmd) prepScript(ctx context.Context, s string, r io.Reader) (cmd, scr string, teardown func() error, err error) {
-	tmpl := templater{
-		hostAddr: ec.hostAddr,
-		hostName: ec.hostName,
-		task:     ec.tsk,
-		command:  ec.cmd.Name,
-		env:      ec.cmd.Environment, // include environment variables for variable expansion
-	}
-
-	if s != "" { // single command, nothing to do just apply templates
-		return tmpl.apply(s), "", nil, nil
+	if s != "" {
+		return s, "", nil, nil
 	}
 
 	// multiple commands, create a temporary script
-
-	// read the script from the reader and apply templates
 	var buf bytes.Buffer
 	if _, err = io.Copy(&buf, r); err != nil {
 		return "", "", nil, ec.errorFmt("can't read script: %w", err)
 	}
-	rdr := bytes.NewBuffer([]byte(tmpl.apply(buf.String())))
-
-	scr = rdr.String()
+	scr = buf.String()
 
 	// make a temporary file and copy the script to it
 	tmp, err := os.CreateTemp("", "spot-script")
 	if err != nil {
 		return "", "", nil, ec.errorFmt("can't create temporary file: %w", err)
 	}
-	if _, err = io.Copy(tmp, rdr); err != nil {
+	if _, err = io.Copy(tmp, &buf); err != nil {
 		return "", "", nil, ec.errorFmt("can't copy script to temporary file: %w", err)
 	}
 	if err = tmp.Close(); err != nil {

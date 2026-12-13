@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/go-pkgz/fileutils"
+
+	"github.com/umputun/spot/internal/shellquote"
 )
 
 // Local is a runner for local execution. Similar to remote, but without ssh, just exec on localhost and local copy/delete/sync
@@ -41,9 +43,11 @@ func (l *Local) Run(ctx context.Context, cmd string, opts *RunOpts) (out []strin
 
 	if rest, found := strings.CutPrefix(cmd, shell()+" -c "); found {
 		// strip sh -c 'command' to just command to avoid double shell
-		cmd = rest
-		cmd = strings.TrimPrefix(cmd, "'")
-		cmd = strings.TrimSuffix(cmd, "'")
+		body, quoted := shellquote.Unquote(rest)
+		if !quoted {
+			body = strings.TrimSuffix(strings.TrimPrefix(rest, "'"), "'")
+		}
+		cmd = body
 	}
 	command := exec.CommandContext(ctx, shell(), "-c", cmd) // nolint
 
