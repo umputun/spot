@@ -219,6 +219,11 @@ func (p *Process) runTaskOnHost(ctx context.Context, tsk *config.Task, hostAddr,
 	// set the active user to the task itself. this is done to match the passed user for any upstream handlers,
 	// for example, SPOT_REMOTE_USER env var is using task.User and expected to be set to the one used to connect to the host
 	activeTask.User = user
+	for i := range activeTask.Commands {
+		if activeTask.Commands[i].Captured == nil { // an on-exit command shares it with its command, as it does the environment
+			activeTask.Commands[i].Captured = make(map[string]bool)
+		}
+	}
 
 	onExitCmds := []execCmd{}
 	defer func() {
@@ -328,6 +333,10 @@ func (p *Process) execCommand(ctx context.Context, ec execCmd) (resp execCmdResp
 		}()
 	}
 
+	if _, loop := ec.templater().envOrder(); loop != "" {
+		return resp, ec.errorFmt("env values refer to each other: %s", loop)
+	}
+
 	switch {
 	case ec.cmd.Script != "":
 		log.Printf("[DEBUG] execute script %q on %s", ec.cmd.Name, ec.hostAddr)
@@ -423,6 +432,7 @@ func (p *Process) onError(ctx context.Context, err error) {
 				Secrets: execErr.exec.cmd.Options.Secrets},
 			SSHShell:    "/bin/sh", // local run always with /bin/sh
 			Environment: execErr.exec.cmd.Environment,
+			Captured:    execErr.exec.cmd.Captured,
 			Secrets:     execErr.exec.cmd.Secrets,
 		},
 		hostAddr: execErr.exec.hostAddr,
@@ -431,11 +441,9 @@ func (p *Process) onError(ctx context.Context, err error) {
 	}
 
 	ec = p.pickCmdExecutor(ec.cmd, ec, "localhost", ec.hostName) // pick executor for local command
-	tmpl := templater{
-		hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name,
-		err: errors.New(p.shellInert(execErr.Error())), env: execErr.exec.cmd.Environment,
-	}
-	ec.cmd.Script = tmpl.apply(ec.cmd.Script)
+	tmpl := ec.templater()
+	tmpl.err = errors.New(p.shellInert(execErr.Error()))
+	ec.cmd.Script, ec.filledBy = tmpl.applyScript(ec.cmd.Script), tmpl
 	if _, err = ec.Script(ctx); err != nil {
 		log.Printf("[WARN] can't run on-error command for %q, %q: %v", ec.cmd.Name, ec.cmd.Script, err)
 	}
@@ -485,16 +493,8 @@ func (p *Process) updateVars(vars map[string]string, cmd config.Cmd, tsk *config
 
 	log.Printf("[DEBUG] set %d variables from command %q: %+v", len(vars), cmd.Name, vars)
 	for k, v := range vars {
-		for i, c := range tsk.Commands {
-			env := c.Environment
-			if env == nil {
-				env = make(map[string]string)
-			}
-			if _, ok := env[k]; ok { // don't allow override variables
-				continue
-			}
-			env[k] = v
-			tsk.Commands[i].Environment = env
+		for i := range tsk.Commands {
+			tsk.Commands[i].SetCaptured(k, v)
 		}
 	}
 }

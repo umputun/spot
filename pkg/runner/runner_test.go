@@ -985,6 +985,123 @@ func TestProcess_onErrorKeepsErrorTextOutOfShell(t *testing.T) {
 	}
 }
 
+func TestProcess_RunEnvReferences(t *testing.T) {
+	const capture = "{name: cap, script: \"export CAP='v-{NAME}'\"}, "
+	tbl := []struct {
+		name, cmds, want string
+		err              string
+	}{
+		{name: "one reference single quotes", cmds: `{script: "echo '$FOO' >> OUT", env: {BAR: yyy, FOO: xxx$BAR}}`, want: "xxxyyy"},
+		{name: "chain in the environment", cmds: `{script: "printenv A >> OUT", env: {A: x$B, B: "y${C}", C: "{D}z", D: d}}`, want: "xydz"},
+		{name: "chain in a script file", cmds: `{script: "printenv A >> OUT\necho '$A' >> OUT", env: {A: x$B, B: y$C, C: z}}`, want: "xyz\nxyz"},
+		{name: "quotes in a nested value", cmds: `{script: "printenv A >> OUT", env: {A: "x$B", B: "y\"z"}}`, want: `xy"z`},
+		{name: "adjacent references", cmds: `{script: "echo '$A$A$B' >> OUT", env: {A: a, B: b}}`, want: "aab"},
+		{name: "built-in in a value copy", cmds: `{script: "echo hi > OUT.src"}, {copy: {src: OUT.src, dst: OUT.$A}, env: {A: "{SPOT_TASK}"}}, ` +
+			`{script: "cat OUT.t1 >> OUT"}`, want: "hi"},
+		{name: "self environment", cmds: `{script: "printenv P >> OUT", env: {P: "$P:/opt"}}`, want: "base:/opt"},
+		{name: "self in braces environment", cmds: `{script: "printenv P >> OUT", env: {P: "${P}:{P}"}}`, want: "base:base"},
+		{name: "self command", cmds: `{script: "echo \"$P ${P} {P}\" >> OUT", env: {P: "$P:/opt"}}`, want: "base:/opt base:/opt base:/opt"},
+		{name: "self single quotes", cmds: `{script: "echo '$P' >> OUT", env: {P: "$P:/opt"}}`, want: "$P"},
+		{name: "self script file", cmds: `{script: "printenv P >> OUT\necho $P >> OUT", env: {P: "$P:/opt"}}`, want: "base:/opt\nbase:/opt"},
+		{name: "self used by names on both sides", cmds: `{script: "echo $(printenv A) $(printenv Z) >> OUT", ` +
+			`env: {A: "$P/a", P: "$P:/opt", Z: "{P}/z"}}`, want: "base:/opt/a base:/opt/z"},
+		{name: "self uses another self", cmds: `{script: "printenv P >> OUT", env: {P: "$P:$Q", Q: "$Q:/q"}}`, want: "base:baseq:/q"},
+		{name: "self next to another value", want: "base:/opttail base:/opttail base:/opttail",
+			cmds: `{script: "echo $(printenv A) $P$S \"$P{S}\" >> OUT", env: {P: "$P:/opt", S: tail, A: "$P$S"}}`},
+		{name: "self at the end of a value", want: "base:/opttail base:/opttail",
+			cmds: `{script: "echo $(printenv B) ${A}tail >> OUT", env: {P: "$P:/opt", A: "$P", B: "${A}tail"}}`},
+		{name: "self next to a value in its own", cmds: `{script: "printenv P >> OUT", env: {P: "$P$S", S: tail}}`, want: "basetail"},
+		{name: "self next to a value echo", cmds: `{script: "touch OUT"}, {echo: "$(echo $P >> OUT)", env: {P: "$P$S", S: tail}}`, want: "basetail"},
+		{name: "self cond", cmds: `{script: "touch OUT; echo ran >> OUT", cond: "test \"$P\" = base:/opt", env: {P: "$P:/opt"}}`, want: "ran"},
+		{name: "self wait", cmds: `{wait: {cmd: "echo $P >> OUT", timeout: 1s, interval: 10ms}, env: {P: "$P:/opt"}}`, want: "base:/opt"},
+		{name: "self line", cmds: `{script: "echo a > OUT"}, {line: {file: "OUT$E", match: zz, append: "$P"}, env: {P: "$P:/opt", E: ""}}`,
+			want: "a\n$P:/opt"},
+		{name: "captured text", cmds: capture + `{script: "echo '$CAP' >> OUT; printenv FOO >> OUT", env: {NAME: n, FOO: "pre-$CAP-{NAME}"}}`,
+			want: "v-{NAME}\npre-v-{NAME}-n"},
+		{name: "captured text script file", cmds: capture + `{script: "echo $CAP >> OUT\nprintenv FOO >> OUT", env: {NAME: n, FOO: "$CAP"}}`,
+			want: "v-{NAME}\nv-{NAME}"},
+		{name: "captured text copy", cmds: capture + `{script: "echo hi > OUT.src"}, {copy: {src: OUT.src, dst: OUT.$CAP}, env: {NAME: n}}, ` +
+			`{script: "cat 'OUT.v-{NAME}' >> OUT"}`, want: "hi"},
+		{name: "captured text list copy", cmds: capture + `{script: "echo hi > OUT.src"}, {copy: [{src: OUT.src, dst: OUT.$CAP}], env: {NAME: n}}, ` +
+			`{script: "cat 'OUT.v-{NAME}' >> OUT"}`, want: "hi"},
+		{name: "captured dollar in another value", cmds: `{script: "export H='p$X'"}, {script: "printenv F >> OUT; echo \"$F\" >> OUT", ` +
+			`env: {F: "pre-$H-$Y", X: BAD, Y: y}}`, want: "pre-p$X-y\npre-p$X-y"},
+		{name: "captured dollar line", cmds: `{script: "echo a > OUT"}, {script: "export H='p$X'"}, ` +
+			`{line: {file: OUT, match: zz, append: "$F"}, env: {F: "pre-$H-$Y", X: BAD, Y: y}}`, want: "a\npre-p$X-y"},
+		{name: "captured text on_exit", cmds: `{script: "true", on_exit: "echo '$CAP' >> OUT", env: {NAME: n}}, {script: "export CAP='v-{NAME}'"}`,
+			want: "v-{NAME}"},
+		{name: "captured text on_exit without env", cmds: `{script: "true", on_exit: "echo '$CAP' >> OUT"}, {script: "export CAP=x"}`, want: "$CAP"},
+		{name: "captured text without env", cmds: capture + `{script: "echo '$CAP' >> OUT"}`, want: "v-{NAME}"},
+		{name: "built-in name with template text", cmds: `{name: "c {VER}", script: "echo '$SPOT_COMMAND' >> OUT", env: {VER: v1}}`, want: "c {VER}"},
+		{name: "loop", cmds: `{name: c, script: "touch OUT", env: {A: x$B, B: "y{C}", C: $A}}`, err: "env values refer to each other: A -> B -> C -> A"},
+		{name: "loop on_exit runs", cmds: `{name: c, script: "echo script >> OUT", on_exit: "echo exit >> OUT", env: {A: x$B, B: y$A}}`,
+			want: "exit", err: "env values refer to each other: A -> B -> A"},
+		{name: "loop ignored error", cmds: `{script: "echo one >> OUT", env: {A: x$B, B: y$A}, options: {ignore_errors: true}}, {script: "echo two >> OUT"}`,
+			want: "two"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			t.Setenv("P", "base")
+			t.Setenv("Q", "baseq")
+			dir := t.TempDir()
+			out, pbFile := filepath.Join(dir, "out"), filepath.Join(dir, "spot.yml")
+			body := "tasks: [{name: t1, commands: [" + strings.ReplaceAll(tt.cmds, "OUT", out) + "]}]\n"
+			require.NoError(t, os.WriteFile(pbFile, []byte(body), 0o600))
+			pbook, err := config.New(pbFile, nil, nil)
+			require.NoError(t, err)
+			p := Process{Concurrency: 1, Playbook: pbook, Local: true, Logs: executor.MakeLogs(false, true, nil)}
+
+			_, err = p.Run(t.Context(), "t1", "localhost")
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+			} else {
+				require.NoError(t, err)
+			}
+			if tt.want == "" {
+				require.NoFileExists(t, out)
+				return
+			}
+			res, err := os.ReadFile(out)
+			require.NoError(t, err)
+			require.Equal(t, tt.want+"\n", string(res))
+		})
+	}
+}
+
+func TestProcess_onErrorEnv(t *testing.T) {
+	tbl := []struct {
+		name, onError, want string
+		env                 map[string]string
+		captured            map[string]bool
+	}{
+		{name: "chain", onError: "echo '$A' > OUT", env: map[string]string{"A": "x$B", "B": "y$C", "C": "z"}, want: "xyz"},
+		{name: "self", onError: `echo "$P {P}" > OUT`, env: map[string]string{"P": "$P:/opt"}, want: "base:/opt base:/opt"},
+		{name: "error text in a value is empty", onError: "echo '[$E] $SPOT_ERROR' > OUT", env: map[string]string{"E": "{SPOT_ERROR}"}, want: "[] boom"},
+		{name: "lines from a value", onError: "$HOOK", env: map[string]string{"HOOK": "true\necho '$V' > OUT", "V": "v"}, want: "v"},
+		{name: "captured text", onError: "echo '$CAP' > OUT", env: map[string]string{"CAP": "v-{N}", "N": "n"}, captured: map[string]bool{"CAP": true}, want: "v-{N}"},
+		{name: "loop", onError: "echo ran > OUT", env: map[string]string{"A": "x$B", "B": "y$A"}, want: "ran"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			t.Setenv("P", "base")
+			out := filepath.Join(t.TempDir(), "out")
+			env := map[string]string{}
+			for k, v := range tt.env {
+				env[k] = strings.ReplaceAll(v, "OUT", out)
+			}
+			tsk := &config.Task{Name: "task1", OnError: strings.ReplaceAll(tt.onError, "OUT", out)}
+			p := Process{Logs: executor.MakeLogs(false, true, nil)}
+			p.onError(t.Context(), &execCmdErr{err: errors.New("boom"),
+				exec: execCmd{tsk: tsk, hostAddr: "h1:22", cmd: config.Cmd{Environment: env, Captured: tt.captured}}})
+			res, err := os.ReadFile(out)
+			require.NoError(t, err)
+			require.Equal(t, tt.want+"\n", string(res))
+		})
+	}
+}
+
 func TestProcess_RunWithPlaybookTempDir(t *testing.T) {
 	ctx := context.Background()
 	testingHostAndPort, teardown := startTestContainer(t)

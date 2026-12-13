@@ -899,7 +899,10 @@ Spot performs its own simple variable substitution before executing a command. I
 
 This means:
 - **Simple replacement:** `VAR: world` in a script `echo "Hello, $VAR"` becomes `echo "Hello, world"`.
-- **Composition:** You can build variables from others: `env: {BAR: yyy, FOO: xxx$BAR}` will result in `FOO` being `xxxyyy`.
+- **Composition:** You can build variables from others: `env: {BAR: yyy, FOO: xxx$BAR}` will result in `FOO` being `xxxyyy`. The order doesn't matter, and `BAR` can refer to other variables too.
+- **A value that refers to itself:** In `script`, `cond` and `wait` Spot leaves such a variable to the shell, so `env: {PATH: "$PATH:/opt/bin"}` adds a directory to the `PATH` of the host. It is not replaced in single quotes there, where the shell doesn't expand it either. In fish write it as `$PATH`, with no letter, digit or `_` right after it: fish can't read `${PATH}`, so Spot stops a `script`, `cond` or `wait` that runs in fish with an error if the name is in braces or needs them.
+- **Loops are an error:** Variables that refer to each other, such as `env: {A: "x$B", B: "y$A"}`, fail the command with the names in the message.
+- **Output of other commands is not scanned:** Spot doesn't replace anything inside a value that a script exported or registered, even if it has text like `{VAR}` in it. The shell still expands what it finds there.
 - **Secrets are not substituted:** Spot doesn't replace anything in the exports it builds from `options.secrets`, even when a value has text like `$VAR` or `{VAR}` in it. A secret that a script exports under another name is an ordinary variable for the next commands.
 - **Shell still runs:** After Spot performs its substitution, the resulting string is executed by the shell. This means shell features like command substitution will still work, but they are interpreted by the shell, not by Spot. For example: `env: {FOO: $(echo xxx)}` will result in `FOO` being `xxx` because the shell executes `$(echo xxx)`.
 

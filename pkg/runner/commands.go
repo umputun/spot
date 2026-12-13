@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	mr "math/rand"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -61,6 +63,7 @@ type execCmd struct {
 	dry       bool
 	secret    func(key string) (string, error)
 	writer    privateWriter // nil without a connection
+	filledBy  *templater    // filled in the variables of the script already, nil if nothing did
 }
 
 type execCmdResp struct {
@@ -94,13 +97,7 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 		return resp, nil
 	}
 
-	tmpl := templater{
-		hostAddr: ec.hostAddr,
-		hostName: ec.hostName,
-		task:     ec.tsk,
-		command:  ec.cmd.Name,
-		env:      ec.cmd.Environment,
-	}
+	tmpl := ec.templater()
 
 	processedRegister := make([]string, 0, len(ec.cmd.Register))
 	for _, regVar := range ec.cmd.Register {
@@ -108,8 +105,12 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 		processedRegister = append(processedRegister, processed)
 	}
 
-	single, multiRdr := ec.cmd.GetScript(tmpl.apply)
-	c, scr, teardown, err := ec.prepScript(ctx, single, multiRdr)
+	render := tmpl.applyScript
+	if ec.filledBy != nil {
+		render = asIs
+	}
+	single, multiRdr := ec.cmd.GetScript(tmpl.exports(), render)
+	c, scr, teardown, err := ec.prepScript(ctx, tmpl, single, multiRdr)
 	if err != nil {
 		return resp, &execCmdErr{err: fmt.Errorf("can't prepare script on %s: %w", ec.hostAddr, err), exec: *ec}
 	}
@@ -199,11 +200,13 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 // if sudo option is set, it will make a temporary directory and upload the files there,
 // then move it to the final destination with sudo script execution.
 func (ec *execCmd) Copy(ctx context.Context) (resp execCmdResp, err error) {
-	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
+	tmpl := ec.templater()
 
-	src := tmpl.apply(ec.cmd.Copy.Source)
-	dst := tmpl.apply(ec.cmd.Copy.Dest)
+	return ec.copyFiles(ctx, tmpl.apply(ec.cmd.Copy.Source), tmpl.apply(ec.cmd.Copy.Dest))
+}
 
+// copyFiles runs the copy command with the variables in src and dst filled in already.
+func (ec *execCmd) copyFiles(ctx context.Context, src, dst string) (resp execCmdResp, err error) {
 	// default to "push" if direction is not set (extra safety, config should set it)
 	direction := ec.cmd.Copy.Direction
 	if direction == "" {
@@ -310,8 +313,7 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 	}
 
 	// run move command with sudo
-	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
-	for line := range strings.SplitSeq(tmpl.apply(mvCmd), "\n") {
+	for line := range strings.SplitSeq(mvCmd, "\n") {
 		sudoMove := ec.wrapWithSudo(line)
 		if _, err := ec.exec.Run(ctx, sudoMove, discardOutput); err != nil {
 			return resp, ec.errorFmt("can't move file to %s: %w", ec.hostAddr, err)
@@ -410,7 +412,7 @@ func (ec *execCmd) copyPull(ctx context.Context, src, dst string) (resp execCmdR
 // Mcopy uploads or downloads multiple files to/from a target host. It calls copy function for each file.
 func (ec *execCmd) Mcopy(ctx context.Context) (resp execCmdResp, err error) {
 	msgs := []string{}
-	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
+	tmpl := ec.templater()
 	for _, c := range ec.cmd.MCopy {
 		src := tmpl.apply(c.Source)
 		dst := tmpl.apply(c.Dest)
@@ -422,7 +424,7 @@ func (ec *execCmd) Mcopy(ctx context.Context) (resp execCmdResp, err error) {
 		ecSingle := ec
 		ecSingle.cmd.Copy = config.CopyInternal{Source: src, Dest: dst, Direction: c.Direction, Mkdir: c.Mkdir,
 			Force: c.Force, ChmodX: c.ChmodX, Exclude: c.Exclude}
-		if _, err := ecSingle.Copy(ctx); err != nil {
+		if _, err := ecSingle.copyFiles(ctx, src, dst); err != nil {
 			return resp, ec.errorFmt("can't copy file to %s: %w", ec.hostAddr, err)
 		}
 	}
@@ -432,9 +434,12 @@ func (ec *execCmd) Mcopy(ctx context.Context) (resp execCmdResp, err error) {
 
 // Sync synchronizes files from a source to a destination on a target host.
 func (ec *execCmd) Sync(ctx context.Context) (resp execCmdResp, err error) {
-	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
-	src := tmpl.apply(ec.cmd.Sync.Source)
-	dst := tmpl.apply(ec.cmd.Sync.Dest)
+	tmpl := ec.templater()
+	return ec.syncDirs(ctx, tmpl.apply(ec.cmd.Sync.Source), tmpl.apply(ec.cmd.Sync.Dest))
+}
+
+// syncDirs runs the sync command with the variables in src and dst filled in already.
+func (ec *execCmd) syncDirs(ctx context.Context, src, dst string) (resp execCmdResp, err error) {
 	resp.details = fmt.Sprintf(" {sync: %s -> %s}", src, dst)
 	opts := &executor.SyncOpts{Delete: ec.cmd.Sync.Delete, Exclude: ec.cmd.Sync.Exclude}
 	if _, err := ec.exec.Sync(ctx, src, dst, opts); err != nil {
@@ -446,14 +451,14 @@ func (ec *execCmd) Sync(ctx context.Context) (resp execCmdResp, err error) {
 // Msync synchronizes multiple locations from a source to a destination on a target host.
 func (ec *execCmd) Msync(ctx context.Context) (resp execCmdResp, err error) {
 	msgs := []string{}
-	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
+	tmpl := ec.templater()
 	for _, c := range ec.cmd.MSync {
 		src := tmpl.apply(c.Source)
 		dst := tmpl.apply(c.Dest)
 		msgs = append(msgs, fmt.Sprintf("%s -> %s", src, dst))
 		ecSingle := ec
 		ecSingle.cmd.Sync = config.SyncInternal{Source: src, Dest: dst, Exclude: c.Exclude, Delete: c.Delete}
-		if _, err := ecSingle.Sync(ctx); err != nil {
+		if _, err := ecSingle.syncDirs(ctx, src, dst); err != nil {
 			return resp, ec.errorFmt("can't sync %s to %s %s: %w", src, ec.hostAddr, dst, err)
 		}
 	}
@@ -480,9 +485,12 @@ func (ec *execCmd) checkDeleteExclude(loc string, del config.DeleteInternal) err
 
 // Delete deletes files on a target host. If sudo option is set, it will execute a sudo rm commands.
 func (ec *execCmd) Delete(ctx context.Context) (resp execCmdResp, err error) {
-	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
-	loc := tmpl.apply(ec.cmd.Delete.Location)
+	tmpl := ec.templater()
+	return ec.deleteLocation(ctx, tmpl.apply(ec.cmd.Delete.Location))
+}
 
+// deleteLocation runs the delete command with the variables in loc filled in already.
+func (ec *execCmd) deleteLocation(ctx context.Context, loc string) (resp execCmdResp, err error) {
 	if e := ec.checkDeleteExclude(loc, ec.cmd.Delete); e != nil {
 		return resp, e
 	}
@@ -515,7 +523,7 @@ func (ec *execCmd) Delete(ctx context.Context) (resp execCmdResp, err error) {
 // MDelete deletes multiple locations on a target host.
 func (ec *execCmd) MDelete(ctx context.Context) (resp execCmdResp, err error) {
 	msgs := []string{}
-	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
+	tmpl := ec.templater()
 
 	// validate all locations upfront, before any of them is deleted
 	for _, c := range ec.cmd.MDelete {
@@ -528,7 +536,7 @@ func (ec *execCmd) MDelete(ctx context.Context) (resp execCmdResp, err error) {
 		loc := tmpl.apply(c.Location)
 		ecSingle := ec
 		ecSingle.cmd.Delete = config.DeleteInternal{Location: loc, Recursive: c.Recursive, Exclude: c.Exclude}
-		if _, err := ecSingle.Delete(ctx); err != nil {
+		if _, err := ecSingle.deleteLocation(ctx, loc); err != nil {
 			return resp, ec.errorFmt("can't delete %s on %s: %w", loc, ec.hostAddr, err)
 		}
 		msgs = append(msgs, loc)
@@ -540,9 +548,9 @@ func (ec *execCmd) MDelete(ctx context.Context) (resp execCmdResp, err error) {
 // Wait waits for a command to complete on a target hostAddr. It runs the command in a loop with a check duration
 // until the command succeeds or the timeout is exceeded.
 func (ec *execCmd) Wait(ctx context.Context) (resp execCmdResp, err error) {
-	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
-	single, multiRdr := ec.cmd.GetWait(tmpl.apply)
-	c, script, teardown, err := ec.prepScript(ctx, single, multiRdr)
+	tmpl := ec.templater()
+	single, multiRdr := ec.cmd.GetWait(tmpl.exports(), tmpl.applyScript)
+	c, script, teardown, err := ec.prepScript(ctx, tmpl, single, multiRdr)
 	if err != nil {
 		return resp, ec.errorFmt("can't prepare script on %s: %w", ec.hostAddr, err)
 	}
@@ -610,7 +618,7 @@ func (ec *execCmd) Echo(ctx context.Context) (resp execCmdResp, err error) {
 	}
 
 	// only proceed with echo if there was no condition or condition passed
-	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
+	tmpl := ec.templater()
 	echoCmd := tmpl.apply(ec.cmd.Echo)
 	if !strings.HasPrefix(echoCmd, "echo ") {
 		echoCmd = fmt.Sprintf("echo %q", echoCmd)
@@ -643,26 +651,14 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 	}
 
 	// apply templating to all fields
-	tmpl := templater{
-		hostAddr: ec.hostAddr,
-		hostName: ec.hostName,
-		task:     ec.tsk,
-		command:  ec.cmd.Name,
-		env:      ec.cmd.Environment,
-	}
+	tmpl := ec.templater()
 	file := tmpl.apply(ec.cmd.Line.File)
 	match := tmpl.apply(ec.cmd.Line.Match)
 
 	// replace and append are literal text, so a single-quoted value keeps its "$" as is;
 	// match and file are regex and path, where "\$" is the right spelling
-	literalEnv := make(map[string]string, len(ec.cmd.Environment))
-	for k, v := range ec.cmd.Environment {
-		literalEnv[k] = strings.TrimPrefix(v, sqMarker)
-	}
-	literalTmpl := tmpl
-	literalTmpl.env = literalEnv
-	replace := literalTmpl.apply(ec.cmd.Line.Replace)
-	appendLine := literalTmpl.apply(ec.cmd.Line.Append)
+	replace := tmpl.applyLiteral(ec.cmd.Line.Replace)
+	appendLine := tmpl.applyLiteral(ec.cmd.Line.Append)
 
 	// determine the operation and build the command
 	var operation string
@@ -794,9 +790,9 @@ func (ec *execCmd) checkCondition(ctx context.Context) (bool, error) {
 		return true, nil // no condition, always allow
 	}
 
-	tmpl := templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name, env: ec.cmd.Environment}
-	single, multiRdr, inverted := ec.cmd.GetCondition(tmpl.apply)
-	c, _, teardown, err := ec.prepScript(ctx, single, multiRdr)
+	tmpl := ec.templater()
+	single, multiRdr, inverted := ec.cmd.GetCondition(tmpl.exports(), tmpl.applyScript)
+	c, _, teardown, err := ec.prepScript(ctx, tmpl, single, multiRdr)
 	if err != nil {
 		return false, ec.errorFmt("can't prepare condition script on %s: %w", ec.hostAddr, err)
 	}
@@ -831,9 +827,14 @@ func (ec *execCmd) checkCondition(ctx context.Context) (bool, error) {
 
 // prepScript passes a single-line command s through, or uploads the script from r to a temporary directory
 // and returns the command running it with the function that removes it.
-func (ec *execCmd) prepScript(ctx context.Context, s string, r io.Reader) (cmd, scr string, teardown func() error, err error) {
+func (ec *execCmd) prepScript(ctx context.Context, tmpl *templater, s string, r io.Reader) (cmd, scr string,
+	teardown func() error, err error) {
 	if s != "" {
-		return s, "", nil, nil
+		shell, _, _ := strings.Cut(s, " -c '")
+		if _, local := ec.exec.(*executor.Local); local && shell == "sh" && !ec.cmd.Options.Sudo {
+			shell = os.Getenv("SHELL") // local.Run drops a bare sh and runs the body in $SHELL
+		}
+		return s, "", nil, ec.checkFish(tmpl, shell)
 	}
 
 	if r == nil {
@@ -846,6 +847,10 @@ func (ec *execCmd) prepScript(ctx context.Context, s string, r io.Reader) (cmd, 
 		return "", "", nil, ec.errorFmt("can't read script: %w", err)
 	}
 	scr = buf.String()
+	shebang, _, _ := strings.Cut(scr, "\n")
+	if err := ec.checkFish(tmpl, shebang); err != nil {
+		return "", "", nil, err
+	}
 
 	// make a temporary file and copy the script to it
 	tmp, err := os.CreateTemp("", "spot-script")
@@ -899,69 +904,250 @@ func (ec *execCmd) prepScript(ctx context.Context, s string, r io.Reader) (cmd, 
 	return cmd, scr, teardown, nil
 }
 
-// templater is a helper struct to apply templates to a command
+// templater fills in the variables of a command: the predefined ones and the ones from its environment
 type templater struct {
 	hostAddr string
 	hostName string
 	command  string
 	env      map[string]string
+	captured map[string]bool // names in env with a value from a command's output, nothing is filled in inside it
 	task     *config.Task
 	err      error
+	braced   string // a name left to the shell as ${NAME}, set while the text is filled in
 }
 
-// apply applies templates to a string to replace predefined vars placeholders with actual values
-// it also applies the task environment variables to strings
+// predefinedVars are the variables set by spot, they win over the same names in env
+var predefinedVars = []string{"SPOT_REMOTE_HOST", "SPOT_REMOTE_NAME", "SPOT_COMMAND", "SPOT_REMOTE_USER", "SPOT_TASK",
+	"SPOT_REMOTE_ADDR", "SPOT_REMOTE_PORT", "SPOT_ERROR"}
+
+// fillMode defines how values go into the text
+type fillMode struct {
+	escape   func(string) string // escapes a value for the place it goes to
+	literal  bool                // the text doesn't go to a shell, so it needs no shell escapes or braces
+	exported bool                // the text runs after the exports, so the shell knows the names that refer to themselves
+}
+
+// part is a piece of text. name is set for a reference to a variable, with text as it is written, such as ${NAME}.
+type part struct{ text, name string }
+
+func asIs(s string) string { return s }
+
+// apply fills in variables in paths, names and other text that runs without the exports
 func (tm *templater) apply(inp string) string {
-	apply := func(inp, from, to string) string {
-		// replace ${VAR} format - braces delimit the variable name
-		res := strings.ReplaceAll(inp, fmt.Sprintf("${%s}", from), to)
+	return tm.fill(inp, fillMode{escape: asIs})
+}
 
-		// replace $VAR format with word-boundary check to avoid matching prefixes
-		// e.g., $SUBNET should not match inside $SUBNET_ID
-		re := regexp.MustCompile(`\$` + regexp.QuoteMeta(from) + `(?:[^a-zA-Z0-9_]|$)`)
-		res = re.ReplaceAllStringFunc(res, func(match string) string {
-			suffix := match[len("$"+from):] // preserve trailing character (or empty if at end)
-			return to + suffix
-		})
+// applyLiteral is apply for text that is quoted later, so the "$" of a value captured in single quotes needs no escape
+func (tm *templater) applyLiteral(inp string) string {
+	return tm.fill(inp, fillMode{escape: asIs, literal: true})
+}
 
-		// replace {VAR} format - braces delimit the variable name
-		res = strings.ReplaceAll(res, fmt.Sprintf("{%s}", from), to)
+// applyScript is apply for a script that runs after the exports. a name with a value that refers to itself, such as
+// PATH="$PATH:/opt/bin", is left to the shell.
+func (tm *templater) applyScript(inp string) string {
+	return tm.fill(inp, fillMode{escape: asIs, exported: true})
+}
+
+// exports returns the environment as NAME="value", ready for the shell. a name goes after the names its value refers to.
+func (tm *templater) exports() []string {
+	quote := func(s string) string {
+		res := strconv.Quote(s)
+		return res[1 : len(res)-1]
+	}
+	names, _ := tm.envOrder()
+	res := make([]string, 0, len(names))
+	for _, name := range names {
+		val := quote(tm.env[name])
+		if tm.configured(name) {
+			val = tm.fill(tm.env[name], fillMode{escape: quote, exported: true}, name)
+		}
+		res = append(res, tm.apply(name)+`="`+val+`"`)
+	}
+	return res
+}
+
+// envOrder returns the names from env, each one after the names its value refers to and otherwise sorted.
+// loop is the first chain of different names that refer to each other, such as "A -> B -> A".
+func (tm *templater) envOrder() (names []string, loop string) {
+	done := make(map[string]bool)
+	var visit func(name string, parents []string)
+	visit = func(name string, parents []string) {
+		if i := slices.Index(parents, name); i >= 0 {
+			if loop == "" && i < len(parents)-1 { // the last one is a value that refers to itself
+				loop = strings.Join(parents[i:], " -> ") + " -> " + name
+			}
+			return
+		}
+		if done[name] {
+			return
+		}
+		for _, ref := range tm.refs(name) {
+			visit(ref, append(parents, name))
+		}
+		done[name] = true
+		names = append(names, name)
+	}
+	for _, name := range slices.Sorted(maps.Keys(tm.env)) {
+		visit(name, nil)
+	}
+	return names, loop
+}
+
+// refs returns the names from env that the value of name refers to
+func (tm *templater) refs(name string) (res []string) {
+	if !tm.configured(name) {
+		return nil
+	}
+	for _, p := range tm.split(tm.env[name]) {
+		if p.name != "" && !slices.Contains(predefinedVars, p.name) {
+			res = append(res, p.name)
+		}
+	}
+	return res
+}
+
+// configured reports whether name is a variable from env with a value set by the user, not by a command's output
+func (tm *templater) configured(name string) bool {
+	val, ok := tm.env[name]
+	return ok && !tm.captured[name] && !strings.HasPrefix(val, sqMarker)
+}
+
+// fill replaces variables in inp with their values, parents are used as in expand
+func (tm *templater) fill(inp string, mode fillMode, parents ...string) string {
+	var res strings.Builder
+	parts := tm.expand(inp, mode, parents)
+	for i, p := range parts {
+		if p.name != "" {
+			if mode.exported && strings.HasPrefix(p.text, "{") {
+				p.text = "$" + p.text // the shell doesn't read {NAME}
+			}
+			if !mode.literal && p.text == "$"+p.name && i+1 < len(parts) && tm.startsWithNameChar(parts[i+1].text) {
+				p.text = "${" + p.name + "}" // or the next value becomes a part of the name
+			}
+			if strings.HasPrefix(p.text, "${") {
+				tm.braced = p.name
+			}
+		}
+		res.WriteString(p.text)
+	}
+	return res.String()
+}
+
+// expand splits inp with its variables replaced, through any number of references. inserted text is not scanned again.
+// parents are the names being replaced already, a reference to one of them stays in the result.
+func (tm *templater) expand(inp string, mode fillMode, parents []string) (res []part) {
+	add := func(text string) {
+		if text != "" {
+			res = append(res, part{text: text})
+		}
+	}
+	for _, p := range tm.split(inp) {
+		val, singleQuoted := strings.CutPrefix(tm.env[p.name], sqMarker)
+		switch {
+		case p.name == "":
+			add(mode.escape(p.text))
+		case p.name == "SPOT_ERROR" && len(parents) > 0:
+			// the error goes only to the text of on_error, not to the values from env
+		case slices.Contains(predefinedVars, p.name):
+			add(mode.escape(tm.predefined(p.name)))
+		case singleQuoted:
+			val = mode.escape(val)
+			if !mode.literal {
+				val = strings.ReplaceAll(val, "$", `\$`)
+			}
+			add(val)
+		case tm.captured[p.name]:
+			add(mode.escape(val))
+		case slices.Contains(parents, p.name) || mode.exported && slices.Contains(tm.refs(p.name), p.name):
+			res = append(res, p)
+		default:
+			res = append(res, tm.expand(val, mode, append(parents, p.name))...)
+		}
+	}
+	return res
+}
+
+// split cuts inp into references to known names, written as $NAME, ${NAME} or {NAME}, and the text between them
+func (tm *templater) split(inp string) (res []part) {
+	names := slices.AppendSeq(slices.Clone(predefinedVars), maps.Keys(tm.env))
+	reference := func(s string) (res part) {
+		for _, name := range names {
+			for _, ref := range []string{"${" + name + "}", "{" + name + "}", "$" + name} {
+				if !strings.HasPrefix(s, ref) || ref == "$"+name && tm.startsWithNameChar(s[len(ref):]) {
+					continue
+				}
+				if len(ref) > len(res.text) { // a registered name can have dots, and $VER.1 has to win over $VER
+					res = part{text: ref, name: name}
+				}
+			}
+		}
 		return res
 	}
 
-	res := inp
-	res = apply(res, "SPOT_REMOTE_HOST", tm.hostAddr)
-	res = apply(res, "SPOT_REMOTE_NAME", tm.hostName)
-	res = apply(res, "SPOT_COMMAND", tm.command)
-	res = apply(res, "SPOT_REMOTE_USER", tm.task.User)
-	res = apply(res, "SPOT_TASK", tm.task.Name)
-
-	// split hostAddr to SPOT_REMOTE_ADDR and SPOT_REMOTE_PORT
-	host, port, err := net.SplitHostPort(tm.hostAddr)
-	if err == nil {
-		res = apply(res, "SPOT_REMOTE_ADDR", host)
-		res = apply(res, "SPOT_REMOTE_PORT", port)
-	} else {
-		res = apply(res, "SPOT_REMOTE_ADDR", tm.hostAddr)
-		res = apply(res, "SPOT_REMOTE_PORT", "22") // set to default ssh port
-	}
-
-	if tm.err != nil {
-		res = apply(res, "SPOT_ERROR", tm.err.Error())
-	} else {
-		res = apply(res, "SPOT_ERROR", "")
-	}
-
-	for k, v := range tm.env {
-		actualValue, singleQuoted := strings.CutPrefix(v, sqMarker)
-		if singleQuoted {
-			// single quotes prevented expansion, so we need to escape $ to preserve literal values
-			actualValue = strings.ReplaceAll(actualValue, "$", "\\$")
+	start := 0
+	for i := 0; i < len(inp); i++ {
+		if inp[i] != '$' && inp[i] != '{' {
+			continue
 		}
-		res = apply(res, k, actualValue)
+		if ref := reference(inp[i:]); ref.text != "" {
+			res = append(res, part{text: inp[start:i]}, ref)
+			start = i + len(ref.text)
+			i = start - 1
+		}
 	}
+	return append(res, part{text: inp[start:]})
+}
 
-	return res
+func (tm *templater) startsWithNameChar(s string) bool {
+	return s != "" && (s[0] == '_' || (s[0] >= '0' && s[0] <= '9') || (s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z'))
+}
+
+// predefined returns the value of a variable set by spot
+func (tm *templater) predefined(name string) string {
+	addr, port, err := net.SplitHostPort(tm.hostAddr)
+	if err != nil {
+		addr, port = tm.hostAddr, "22" // default ssh port
+	}
+	switch name {
+	case "SPOT_REMOTE_HOST":
+		return tm.hostAddr
+	case "SPOT_REMOTE_NAME":
+		return tm.hostName
+	case "SPOT_COMMAND":
+		return tm.command
+	case "SPOT_REMOTE_USER":
+		return tm.task.User
+	case "SPOT_TASK":
+		return tm.task.Name
+	case "SPOT_REMOTE_ADDR":
+		return addr
+	case "SPOT_REMOTE_PORT":
+		return port
+	case "SPOT_ERROR":
+		if tm.err != nil {
+			return tm.err.Error()
+		}
+	}
+	return ""
+}
+
+func (ec *execCmd) templater() *templater {
+	if ec.filledBy != nil {
+		return ec.filledBy
+	}
+	return &templater{hostAddr: ec.hostAddr, hostName: ec.hostName, task: ec.tsk, command: ec.cmd.Name,
+		env: ec.cmd.Environment, captured: ec.cmd.Captured}
+}
+
+var fishRe = regexp.MustCompile(`(^|[/!\s])fish(\s|$)`)
+
+// checkFish fails a command that runs in fish, by its shell or shebang, with a name left to the shell in braces.
+// fish doesn't read ${NAME}, and fish 3 reports success for a single-line command it refused to run.
+func (ec *execCmd) checkFish(tmpl *templater, shell string) error {
+	if tmpl.braced == "" || !fishRe.MatchString(shell) {
+		return nil
+	}
+	return ec.errorFmt("fish can't read ${%s}, use $%s with no letter, digit or _ right after it", tmpl.braced, tmpl.braced)
 }
 
 func (ec *execCmd) uniqueTmp(defaultPrefix string) string {

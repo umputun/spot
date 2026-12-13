@@ -12,6 +12,9 @@ happens too: with `SHELL=/bin/bash`, a body that itself starts with `sh -c` runs
 `/bin/bash` is stripped only when it equals `$SHELL`, so apart from such a body the right shell runs. Script files and
 sudo are not affected.
 
+`prepScript` in `pkg/runner/commands.go` has a rule for this, so that its fish check sees the shell that really runs. The fix
+has to remove that rule too.
+
 The fix is to call `shell()` once, before the strip. It changes which shell runs existing commands: a playbook that
 has `sh` set but uses zsh or fish syntax works today and would break, so it goes in its own change with its own
 release note. Reproduced while reviewing the single-line quoting fix.

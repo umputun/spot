@@ -3,8 +3,10 @@ package config
 import (
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -239,7 +241,7 @@ echo 'Goodbye, World!'`,
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			script, reader := tc.cmd.GetScript(asIs)
+			script, reader := tc.cmd.GetScript(envOf(tc.cmd.Environment), asIs)
 			assert.Equal(t, tc.expectedScript, script)
 			if reader != nil {
 				contents, err := io.ReadAll(reader)
@@ -255,6 +257,13 @@ echo 'Goodbye, World!'`,
 
 func asIs(s string) string { return s }
 
+func envOf(vars map[string]string) (res []string) {
+	for _, name := range slices.Sorted(maps.Keys(vars)) {
+		res = append(res, fmt.Sprintf("%s=%q", name, vars[name]))
+	}
+	return res
+}
+
 func TestCmd_getScriptCommand(t *testing.T) {
 	c, err := New("testdata/f1.yml", nil, nil)
 	require.NoError(t, err)
@@ -264,7 +273,7 @@ func TestCmd_getScriptCommand(t *testing.T) {
 	t.Run("script", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[3]
 		assert.Equal(t, "git", cmd.Name, "name")
-		res, rdr := cmd.GetScript(asIs)
+		res, rdr := cmd.GetScript(envOf(cmd.Environment), asIs)
 		assert.Empty(t, res)
 		script, err := io.ReadAll(rdr)
 		require.NoError(t, err)
@@ -280,14 +289,14 @@ git pull
 	t.Run("no-script", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[1]
 		assert.Equal(t, "copy configuration", cmd.Name)
-		res := cmd.scriptCommand(cmd.Script, asIs)
+		res := cmd.scriptCommand(cmd.Script, envOf(cmd.Environment), asIs)
 		assert.Empty(t, res)
 	})
 
 	t.Run("script with env", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[4]
 		assert.Equal(t, "docker", cmd.Name)
-		res, rdr := cmd.GetScript(asIs)
+		res, rdr := cmd.GetScript(envOf(cmd.Environment), asIs)
 		assert.Empty(t, res)
 		script, err := io.ReadAll(rdr)
 		require.NoError(t, err)
@@ -307,21 +316,21 @@ docker run -d --name remark42 -p 8080:8080 umputun/remark42:latest
 func TestCmd_scriptCommandExportsSecrets(t *testing.T) {
 	t.Run("child process sees the secret", func(t *testing.T) {
 		cmd := &Cmd{Secrets: map[string]string{"SPOT_SEC": "val1"}, Options: CmdOptions{Secrets: []string{"SPOT_SEC"}}}
-		out, err := exec.Command("/bin/sh", "-c", cmd.scriptCommand("printenv SPOT_SEC", asIs)).Output()
+		out, err := exec.Command("/bin/sh", "-c", cmd.scriptCommand("printenv SPOT_SEC", envOf(cmd.Environment), asIs)).Output()
 		require.NoError(t, err)
 		assert.Equal(t, "val1\n", string(out))
 	})
 
 	t.Run("key that is not a shell name is not exported", func(t *testing.T) {
 		cmd := &Cmd{Secrets: map[string]string{"deploy/sudo-password": "pw"}, Options: CmdOptions{Secrets: []string{"deploy/sudo-password"}}}
-		res := cmd.scriptCommand("echo ran", asIs)
+		res := cmd.scriptCommand("echo ran", envOf(cmd.Environment), asIs)
 		assert.Equal(t, `/bin/sh -c 'echo ran'`, res)
 	})
 
 	t.Run("script file skips a key that is not a shell name", func(t *testing.T) {
 		cmd := &Cmd{Secrets: map[string]string{"deploy/sudo-password": "pw", "SPOT_SEC": "val1"},
 			Options: CmdOptions{Secrets: []string{"deploy/sudo-password", "SPOT_SEC"}}}
-		script, err := io.ReadAll(cmd.scriptFile("echo line 1\nprintenv SPOT_SEC", nil, asIs))
+		script, err := io.ReadAll(cmd.scriptFile("echo line 1\nprintenv SPOT_SEC", nil, envOf(cmd.Environment), asIs))
 		require.NoError(t, err)
 		assert.NotContains(t, string(script), "deploy/sudo-password")
 		out, err := exec.Command("/bin/sh", "-c", string(script)).Output()
@@ -332,11 +341,11 @@ func TestCmd_scriptCommandExportsSecrets(t *testing.T) {
 	t.Run("key with an equals sign is not exported", func(t *testing.T) {
 		cmd := &Cmd{Environment: map[string]string{"TOKEN": "expected"}, Secrets: map[string]string{"TOKEN=prod": "secret"},
 			Options: CmdOptions{Secrets: []string{"TOKEN=prod"}}}
-		out, err := exec.Command("/bin/sh", "-c", cmd.scriptCommand("printenv TOKEN", asIs)).Output()
+		out, err := exec.Command("/bin/sh", "-c", cmd.scriptCommand("printenv TOKEN", envOf(cmd.Environment), asIs)).Output()
 		require.NoError(t, err)
 		assert.Equal(t, "expected\n", string(out))
 
-		script, err := io.ReadAll(cmd.scriptFile("echo line 1\nprintenv TOKEN", nil, asIs))
+		script, err := io.ReadAll(cmd.scriptFile("echo line 1\nprintenv TOKEN", nil, envOf(cmd.Environment), asIs))
 		require.NoError(t, err)
 		out, err = exec.Command("/bin/sh", "-c", string(script)).Output()
 		require.NoError(t, err)
@@ -365,14 +374,14 @@ func TestCmd_secretsReachShellUnchanged(t *testing.T) {
 	cmd := &Cmd{Secrets: map[string]string{"DB_PASS": secret}, Options: CmdOptions{Secrets: []string{"DB_PASS"}}}
 
 	t.Run("single line", func(t *testing.T) {
-		script := cmd.scriptCommand(`printf %s "$DB_PASS"`, asIs)
+		script := cmd.scriptCommand(`printf %s "$DB_PASS"`, envOf(cmd.Environment), asIs)
 		out, err := exec.Command("/bin/sh", "-c", script).Output()
 		require.NoError(t, err)
 		assert.Equal(t, secret, string(out))
 	})
 
 	t.Run("script file", func(t *testing.T) {
-		script, err := io.ReadAll(cmd.scriptFile("printf %s \"$DB_PASS\"\necho", nil, asIs))
+		script, err := io.ReadAll(cmd.scriptFile("printf %s \"$DB_PASS\"\necho", nil, envOf(cmd.Environment), asIs))
 		require.NoError(t, err)
 		out, err := exec.Command("/bin/sh", "-c", string(script)).Output()
 		require.NoError(t, err)
@@ -385,37 +394,38 @@ func TestCmd_secretsReachShellUnchanged(t *testing.T) {
 			t.Skip("fish is not installed")
 		}
 		fishCmd := &Cmd{LocalShell: fish, Secrets: cmd.Secrets, Options: CmdOptions{Local: true, Secrets: []string{"DB_PASS"}}}
-		script := fishCmd.scriptCommand(`printf %s "$DB_PASS"`, asIs)
+		script := fishCmd.scriptCommand(`printf %s "$DB_PASS"`, envOf(fishCmd.Environment), asIs)
 		out, err := exec.Command(fish, "-c", script).Output()
 		require.NoError(t, err)
 		assert.Equal(t, secret, string(out))
 	})
 }
 
-func TestCmd_renderSkipsSecrets(t *testing.T) {
+func TestCmd_renderSkipsExports(t *testing.T) {
 	cmd := &Cmd{Script: "echo {T} # {T}", Wait: WaitInternal{Command: "echo {T}"}, Condition: "! echo {T}",
-		Environment: map[string]string{"E": "{T}"}, Secrets: map[string]string{"S": "{T}"}, Options: CmdOptions{Secrets: []string{"S"}}}
+		Secrets: map[string]string{"S": "{T}"}, Options: CmdOptions{Secrets: []string{"S"}}}
+	env := []string{`E="it's # {T}"`}
 	render := func(s string) string { return strings.ReplaceAll(s, "{T}", "it's # export X=1") }
-	want := `/bin/sh -c 'export E="it'\''s # export X=1"; export S="{T}"; echo it'\''s # export X=1'`
+	want := `/bin/sh -c 'export E="it'\''s # {T}"; export S="{T}"; echo it'\''s # export X=1'`
 
-	command, rdr := cmd.GetScript(render)
+	command, rdr := cmd.GetScript(env, render)
 	assert.Nil(t, rdr)
 	assert.Equal(t, want, command)
 
-	command, rdr = cmd.GetWait(render)
+	command, rdr = cmd.GetWait(env, render)
 	assert.Nil(t, rdr)
 	assert.Equal(t, want, command)
 
-	command, rdr, inverted := cmd.GetCondition(render)
+	command, rdr, inverted := cmd.GetCondition(env, render)
 	assert.Nil(t, rdr)
 	assert.Equal(t, want, command)
 	assert.True(t, inverted)
 
-	script, err := io.ReadAll(cmd.scriptFile("export A_{T}=1\necho {T}", []string{"R_{T}"}, render))
+	script, err := io.ReadAll(cmd.scriptFile("export A_{T}=1\necho {T}", []string{"R_{T}"}, env, render))
 	require.NoError(t, err)
 	assert.Equal(t, `#!/bin/sh
 set -e
-export E="it's # export X=1"
+export E="it's # {T}"
 export S="{T}"
 export A_it's # export X=1=1
 echo it's # export X=1
@@ -441,7 +451,7 @@ func TestCmd_scriptCommandComments(t *testing.T) {
 	cmd := &Cmd{}
 	for _, tc := range tbl {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expect, cmd.scriptCommand(tc.script, asIs))
+			assert.Equal(t, tc.expect, cmd.scriptCommand(tc.script, envOf(cmd.Environment), asIs))
 		})
 	}
 }
@@ -485,15 +495,15 @@ func TestCmd_stripTrailingComment(t *testing.T) {
 
 func TestCmd_commentIsNotRendered(t *testing.T) {
 	cmd := &Cmd{Script: `echo ${A} "$(echo "b # c")" # on {HOSTS}`}
-	script, _ := cmd.GetScript(func(s string) string { return strings.ReplaceAll(s, "{HOSTS}", "h1\necho unexpected") })
+	script, _ := cmd.GetScript(envOf(cmd.Environment), func(s string) string { return strings.ReplaceAll(s, "{HOSTS}", "h1\necho unexpected") })
 	assert.Equal(t, `/bin/sh -c 'echo ${A} "$(echo "b # c")"'`, script)
 }
 
 func TestCmd_oneCharacterCommand(t *testing.T) {
 	cmd := &Cmd{Script: "w", Wait: WaitInternal{Command: "w"}, Condition: "!w"}
-	script, _ := cmd.GetScript(asIs)
-	wait, _ := cmd.GetWait(asIs)
-	cond, _, inverted := cmd.GetCondition(asIs)
+	script, _ := cmd.GetScript(envOf(cmd.Environment), asIs)
+	wait, _ := cmd.GetWait(envOf(cmd.Environment), asIs)
+	cond, _, inverted := cmd.GetCondition(envOf(cmd.Environment), asIs)
 	assert.Equal(t, []string{"/bin/sh -c 'w'", "/bin/sh -c 'w'", "/bin/sh -c 'w'"}, []string{script, wait, cond})
 	assert.True(t, inverted)
 }
@@ -507,7 +517,7 @@ func TestCmd_getScriptCommandCustomShell(t *testing.T) {
 	t.Run("script", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[3]
 		assert.Equal(t, "git", cmd.Name, "name")
-		res, rdr := cmd.GetScript(asIs)
+		res, rdr := cmd.GetScript(envOf(cmd.Environment), asIs)
 		assert.Empty(t, res)
 		script, err := io.ReadAll(rdr)
 		require.NoError(t, err)
@@ -523,14 +533,14 @@ git pull
 	t.Run("no-script", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[1]
 		assert.Equal(t, "copy configuration", cmd.Name)
-		res := cmd.scriptCommand(cmd.Script, asIs)
+		res := cmd.scriptCommand(cmd.Script, envOf(cmd.Environment), asIs)
 		assert.Empty(t, res)
 	})
 
 	t.Run("script with env", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[4]
 		assert.Equal(t, "docker", cmd.Name)
-		res, rdr := cmd.GetScript(asIs)
+		res, rdr := cmd.GetScript(envOf(cmd.Environment), asIs)
 		assert.Empty(t, res)
 		script, err := io.ReadAll(rdr)
 		require.NoError(t, err)
@@ -664,7 +674,7 @@ func TestCmd_getScriptFile(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			reader := tt.cmd.scriptFile(tt.cmd.Script, tt.cmd.Register, asIs)
+			reader := tt.cmd.scriptFile(tt.cmd.Script, tt.cmd.Register, envOf(tt.cmd.Environment), asIs)
 			scriptContentBytes, err := io.ReadAll(reader)
 			require.NoError(t, err)
 			scriptContent := string(scriptContentBytes)
@@ -1121,7 +1131,7 @@ echo 'Goodbye, World!'
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd, reader := tc.cmd.GetWait(asIs)
+			cmd, reader := tc.cmd.GetWait(envOf(tc.cmd.Environment), asIs)
 			assert.Equal(t, tc.expectedCmd, cmd)
 
 			if tc.expectedReader != nil {
@@ -1187,7 +1197,7 @@ echo 'Goodbye, World!'
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd, reader, invert := tc.cmd.GetCondition(asIs)
+			cmd, reader, invert := tc.cmd.GetCondition(envOf(tc.cmd.Environment), asIs)
 			assert.Equal(t, tc.expectedCmd, cmd)
 			assert.Equal(t, tc.expectedInvert, invert)
 

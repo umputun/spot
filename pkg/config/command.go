@@ -42,6 +42,22 @@ type Cmd struct {
 	SSHShell   string            `yaml:"-" toml:"-"` // shell to use for ssh commands, filled by playbook
 	SSHTempDir string            `yaml:"-" toml:"-"` // temporary directory for ssh commands, filled by playbook
 	LocalShell string            `yaml:"-" toml:"-"` // shell to use for local commands, filled by playbooks
+	Captured   map[string]bool   `yaml:"-" toml:"-"` // names in Environment with a value from a command's output
+}
+
+// SetCaptured adds a variable with a value from a command's output, a name that is set already keeps its value.
+func (cmd *Cmd) SetCaptured(name, value string) {
+	if _, ok := cmd.Environment[name]; ok {
+		return
+	}
+	if cmd.Environment == nil {
+		cmd.Environment = make(map[string]string)
+	}
+	if cmd.Captured == nil {
+		cmd.Captured = make(map[string]bool)
+	}
+	cmd.Environment[name] = value
+	cmd.Captured[name] = true
 }
 
 // CmdOptions defines options for a command
@@ -98,8 +114,9 @@ type LineInternal struct {
 }
 
 // GetScript returns a script string and an io.Reader based on the command being single line or multiline.
-// render fills in the template variables. The exports built from Options.Secrets don't go through it.
-func (cmd *Cmd) GetScript(render func(string) string) (command string, rdr io.Reader) {
+// env has the variables to export as NAME="value", ready for the shell. render fills in the template variables of the
+// script, neither env nor the secrets go through it.
+func (cmd *Cmd) GetScript(env []string, render func(string) string) (command string, rdr io.Reader) {
 	if cmd.Script == "" {
 		return "", nil
 	}
@@ -109,16 +126,16 @@ func (cmd *Cmd) GetScript(render func(string) string) (command string, rdr io.Re
 	// export presence should be treated as multiline for env vars to be set. The same thing for register variables.
 	if len(elems) > 1 || strings.Contains(cmd.Script, "export") || len(cmd.Register) > 0 {
 		log.Printf("[DEBUG] command %q is multiline, using script file", cmd.Name)
-		return "", cmd.scriptFile(cmd.Script, cmd.Register, render)
+		return "", cmd.scriptFile(cmd.Script, cmd.Register, env, render)
 	}
 
 	log.Printf("[DEBUG] command %q is single line, using script string", cmd.Name)
-	return cmd.scriptCommand(cmd.Script, render), nil
+	return cmd.scriptCommand(cmd.Script, env, render), nil
 }
 
 // GetWait returns a wait command as a string and an io.Reader based on whether the command is a single line or multiline.
-// render is used as in GetScript.
-func (cmd *Cmd) GetWait(render func(string) string) (command string, rdr io.Reader) {
+// env and render are used as in GetScript.
+func (cmd *Cmd) GetWait(env []string, render func(string) string) (command string, rdr io.Reader) {
 	if cmd.Wait.Command == "" {
 		return "", nil
 	}
@@ -126,16 +143,16 @@ func (cmd *Cmd) GetWait(render func(string) string) (command string, rdr io.Read
 	elems := strings.Split(cmd.Wait.Command, "\n")
 	if len(elems) > 1 {
 		log.Printf("[DEBUG] wait command %q is multiline, using script file", cmd.Name)
-		return "", cmd.scriptFile(cmd.Wait.Command, nil, render)
+		return "", cmd.scriptFile(cmd.Wait.Command, nil, env, render)
 	}
 
 	log.Printf("[DEBUG] wait command %q is single line, using command string", cmd.Name)
-	return cmd.scriptCommand(cmd.Wait.Command, render), nil
+	return cmd.scriptCommand(cmd.Wait.Command, env, render), nil
 }
 
 // GetCondition returns a condition command as a string and an io.Reader based on whether the command is a single line or multiline.
-// both are empty for a condition that is blank after render. render is used as in GetScript.
-func (cmd *Cmd) GetCondition(render func(string) string) (command string, rdr io.Reader, inverted bool) {
+// both are empty for a condition that is blank after render. env and render are used as in GetScript.
+func (cmd *Cmd) GetCondition(env []string, render func(string) string) (command string, rdr io.Reader, inverted bool) {
 	if cmd.Condition == "" {
 		return "", nil, false
 	}
@@ -147,7 +164,7 @@ func (cmd *Cmd) GetCondition(render func(string) string) (command string, rdr io
 	elems := strings.Split(cond, "\n")
 	if len(elems) > 1 {
 		log.Printf("[DEBUG] condition %q is multiline, using script file", cmd.Name)
-		head, body := cmd.scriptParts(cond, nil, render)
+		head, body := cmd.scriptParts(cond, nil, env, render)
 		if strings.TrimSpace(body) == "" {
 			return "", nil, inverted
 		}
@@ -159,15 +176,15 @@ func (cmd *Cmd) GetCondition(render func(string) string) (command string, rdr io
 	if strings.TrimSpace(body) == "" {
 		return "", nil, inverted
 	}
-	return cmd.wrapCommand(body, render), nil, inverted
+	return cmd.wrapCommand(body, env, render), nil, inverted
 }
 
 // scriptCommand makes a command for the shell from a single-line script, with the exports ahead of it.
-func (cmd *Cmd) scriptCommand(inp string, render func(string) string) string {
+func (cmd *Cmd) scriptCommand(inp string, env []string, render func(string) string) string {
 	if inp == "" {
 		return ""
 	}
-	return cmd.wrapCommand(cmd.commandBody(inp, render), render)
+	return cmd.wrapCommand(cmd.commandBody(inp, render), env, render)
 }
 
 // commandBody returns a single-line script without its trailing comment and with the variables filled in.
@@ -177,28 +194,13 @@ func (cmd *Cmd) commandBody(inp string, render func(string) string) string {
 }
 
 // wrapCommand makes a command for the shell from a body with the variables filled in already.
-func (cmd *Cmd) wrapCommand(script string, render func(string) string) string {
-	// add environment variables
-	envs := cmd.genEnv()
-	var body string
-	// add export prefix to each environment variable
-	for i, env := range envs {
-		envs[i] = "export " + env
+func (cmd *Cmd) wrapCommand(script string, env []string, render func(string) string) string {
+	var body strings.Builder
+	for _, e := range slices.Concat(env, cmd.getSecrets()) {
+		body.WriteString("export " + e + "; ")
 	}
-	if len(envs) > 0 {
-		body += render(strings.Join(envs, "; ")) + "; "
-	}
-
-	secrets := cmd.getSecrets()
-	for i, s := range secrets {
-		secrets[i] = "export " + s
-	}
-	if len(secrets) > 0 {
-		body += strings.Join(secrets, "; ") + "; "
-	}
-
-	body += script
-	return fmt.Sprintf("%s -c '%s'", render(cmd.shell()), shellquote.Single(body))
+	body.WriteString(script)
+	return fmt.Sprintf("%s -c '%s'", render(cmd.shell()), shellquote.Single(body.String()))
 }
 
 // isShellName reports whether s can be used as a shell variable name.
@@ -275,14 +277,14 @@ func (cmd *Cmd) stripTrailingComment(s string) string {
 
 // scriptFile returns a reader for script file. All the lines in the command used as a script, with hashbang,
 // set -e and environment variables.
-func (cmd *Cmd) scriptFile(inp string, register []string, render func(string) string) (r io.Reader) {
-	head, body := cmd.scriptParts(inp, register, render)
+func (cmd *Cmd) scriptFile(inp string, register, env []string, render func(string) string) (r io.Reader) {
+	head, body := cmd.scriptParts(inp, register, env, render)
 	return strings.NewReader(head + body)
 }
 
 // scriptParts returns the generated start of a script file and the script's own lines, with the variables filled in.
-func (cmd *Cmd) scriptParts(inp string, register []string, render func(string) string) (start, body string) {
-	var head, buf bytes.Buffer          // secrets go between them and are not rendered
+func (cmd *Cmd) scriptParts(inp string, register, env []string, render func(string) string) (start, body string) {
+	var head, buf bytes.Buffer          // the exports go between them and are not rendered
 	inp = strings.TrimPrefix(inp, "\n") // trim leading newline if present; can be due to multiline yaml format
 	lines := strings.Split(inp, "\n")
 	// a custom shebang is honored only on the first line, so it goes ahead of the exports
@@ -296,15 +298,12 @@ func (cmd *Cmd) scriptParts(inp string, register []string, render func(string) s
 		head.WriteString("set -e\n")
 	}
 
-	for _, env := range cmd.genEnv() {
-		head.WriteString(fmt.Sprintf("export %s\n", env))
-	}
-	var secrets strings.Builder
-	for _, secret := range cmd.getSecrets() {
-		secrets.WriteString(fmt.Sprintf("export %s\n", secret))
+	var envs strings.Builder
+	for _, e := range slices.Concat(env, cmd.getSecrets()) {
+		envs.WriteString(fmt.Sprintf("export %s\n", e))
 	}
 	if customShebang {
-		secrets.WriteString("set -e\n") // after the exports, so bash keeps going past an invalid export name
+		envs.WriteString("set -e\n") // after the exports, so bash keeps going past an invalid export name
 	}
 
 	for _, line := range lines {
@@ -337,7 +336,7 @@ func (cmd *Cmd) scriptParts(inp string, register []string, render func(string) s
 		}
 	}
 
-	return render(head.String()) + secrets.String(), render(buf.String())
+	return render(head.String()) + envs.String(), render(buf.String())
 }
 
 type exportInfo struct {
@@ -387,16 +386,6 @@ func (cmd *Cmd) exportKeyWithQuote(line string) (key string, singleQuoted bool) 
 
 func (cmd *Cmd) hasShebang(inp string) bool {
 	return strings.HasPrefix(inp, "#!") // the kernel reads a shebang only at byte zero
-}
-
-// genEnv returns a sorted list of environment variables from the Environment map (part of the command)
-func (cmd *Cmd) genEnv() []string {
-	envs := make([]string, 0, len(cmd.Environment))
-	for k, v := range cmd.Environment {
-		envs = append(envs, fmt.Sprintf("%s=%q", k, v))
-	}
-	slices.Sort(envs)
-	return envs
 }
 
 // secretQuoter escapes a value for a double-quoted shell string, so "$" and "`" in a secret are not expanded.

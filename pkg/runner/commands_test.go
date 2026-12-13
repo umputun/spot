@@ -224,6 +224,52 @@ func Test_templaterApply(t *testing.T) {
 	}
 }
 
+func Test_templaterOrder(t *testing.T) {
+	tmpl := templater{task: &config.Task{}, captured: map[string]bool{"CAP": true}, env: map[string]string{
+		"A": "x$B", "B": "{C}y", "C": "c${D}", "D": "d", "CAP": "v-{D}$A", "E": "$CAP-$D", "Q": sqMarker + "p$D", "R": "\"$Q$A",
+		"P": "$P:/opt", "N": "{P}/n", "S": "$P$D"}}
+	const exports = `D="d"; C="cd"; B="cdy"; A="xcdy"; CAP="v-{D}$A"; E="v-{D}$A-d"; P="$P:/opt"; N="${P}/n"; ` +
+		`Q="__SQ__:p$D"; R="\"p\$Dxcdy"; S="${P}d"`
+	for range 100 {
+		require.Equal(t, exports, strings.Join(tmpl.exports(), "; "))
+		require.Equal(t, `xcdy v-{D}$A-d "p\$Dxcdy ${P}/n ${P}d $P`, tmpl.applyScript("$A $E $R $N $S $P"))
+		require.Equal(t, `xcdy v-{D}$A-d "p$Dxcdy $P:/opt/n $P:/optd`, tmpl.applyLiteral("$A $E $R $N $S"))
+	}
+
+	tmpl.env = map[string]string{"P": "$P$S", "S": "tail"}
+	assert.Equal(t, "${P}tail", tmpl.apply("$P"))
+	assert.Equal(t, "$Ptail", tmpl.applyLiteral("$P"))
+
+	tmpl.env = map[string]string{"A": "x$B", "B": "y{C}", "C": "$C$A", "D": "$A"}
+	for range 100 {
+		_, loop := tmpl.envOrder()
+		require.Equal(t, "A -> B -> C -> A", loop)
+	}
+}
+
+func Test_templaterNames(t *testing.T) {
+	tmpl := templater{hostAddr: "h1:2222", task: &config.Task{Name: "t1"}, env: map[string]string{
+		"VER": "short", "VER_1": "under", "VER_192.168.1.10": "dotted", "SPOT_TASK": "mine", "A": "{SPOT_TASK}", "Q": sqMarker + "p$VER"}}
+	tbl := []struct{ name, inp, want, literal string }{
+		{name: "longest name", inp: "$VER $VER_1 ${VER_192.168.1.10} {VER_192.168.1.10}", want: "short under dotted dotted"},
+		{name: "unknown longer name", inp: "$VERSION $VER_2 $VER-$VER.", want: "$VERSION $VER_2 short-short."},
+		{name: "unknown names and lone signs", inp: "$ { {} ${ ${X} {X} $$VER é$VER", want: "$ { {} ${ ${X} {X} $short éshort"},
+		{name: "built-in wins", inp: "$SPOT_TASK $A", want: "t1 t1"},
+		{name: "host parts", inp: "$SPOT_REMOTE_ADDR {SPOT_REMOTE_PORT}", want: "h1 2222"},
+		{name: "marked value", inp: "a-$Q", want: `a-p\$VER`, literal: "a-p$VER"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, tmpl.apply(tt.inp))
+			assert.Equal(t, tt.want, tmpl.applyScript(tt.inp))
+			if tt.literal == "" {
+				tt.literal = tt.want
+			}
+			assert.Equal(t, tt.literal, tmpl.applyLiteral(tt.inp))
+		})
+	}
+}
+
 func Test_execCmd(t *testing.T) {
 	testingHostAndPort, teardown := startTestContainer(t)
 	defer teardown()
@@ -1774,6 +1820,76 @@ func Test_execCmd_SingleLineLocal(t *testing.T) {
 	}
 }
 
+func Test_execCmd_checkFish(t *testing.T) {
+	self := map[string]string{"P": "$P:/opt"}
+	tbl := []struct {
+		name, shell string
+		cmd         config.Cmd
+		fails       bool
+	}{
+		{name: "braces", shell: "/usr/bin/fish", cmd: config.Cmd{Script: "echo ${P}", Environment: self}, fails: true},
+		{name: "template braces", shell: "fish", cmd: config.Cmd{Script: "echo {P}", Environment: self}, fails: true},
+		{name: "braces in its own value", shell: "fish", cmd: config.Cmd{Script: "echo", Environment: map[string]string{"P": "{P}:/opt"}}, fails: true},
+		{name: "braces in another value", shell: "fish", fails: true,
+			cmd: config.Cmd{Script: "echo", Environment: map[string]string{"P": "$P:/opt", "A": "${P}/a"}}},
+		{name: "script file", shell: "fish", cmd: config.Cmd{Script: "true\necho ${P}", Environment: self}, fails: true},
+		{name: "inverted cond", shell: "fish", cmd: config.Cmd{Script: "true", Condition: "! test ${P} = x", Environment: self}, fails: true},
+		{name: "wait", shell: "fish", cmd: config.Cmd{Wait: config.WaitInternal{Command: "echo ${P}"}, Environment: self}, fails: true},
+		{name: "inverted cond with a fish shebang", shell: "/bin/sh", fails: true,
+			cmd: config.Cmd{Script: "true", Condition: "! #!/usr/bin/env fish\ntest ${P} = x", Environment: self}},
+		{name: "inverted cond with a sh shebang", shell: "fish",
+			cmd: config.Cmd{Script: "true", Condition: "! #!/bin/sh\ntest ${P} = x", Environment: self}},
+		{name: "shebang from a variable", shell: "/bin/sh", fails: true,
+			cmd: config.Cmd{Script: "#!/usr/bin/env {I}\necho ${P}", Environment: map[string]string{"P": "$P:/opt", "I": "fish"}}},
+		{name: "braces added next to a value", shell: "fish", fails: true,
+			cmd: config.Cmd{Script: "echo $P$S", Environment: map[string]string{"P": "$P:/opt", "S": "tail"}}},
+		{name: "braces in a removed comment", shell: "fish", cmd: config.Cmd{Script: "echo ok # {P}", Environment: self}},
+		{name: "braces in captured text", shell: "fish", cmd: config.Cmd{Script: "echo '$CAP'", Captured: map[string]bool{"CAP": true},
+			Environment: map[string]string{"P": "$P:/opt", "CAP": "${P}"}}},
+		{name: "fish shebang", shell: "/bin/sh", cmd: config.Cmd{Script: "#!/usr/bin/env fish\necho ${P}", Environment: self}, fails: true},
+		{name: "no braces", shell: "fish", cmd: config.Cmd{Script: "echo $P", Environment: self}},
+		{name: "braces of another name", shell: "fish", cmd: config.Cmd{Script: "echo ${V}", Environment: map[string]string{"V": "v"}}},
+		{name: "sh shebang", shell: "fish", cmd: config.Cmd{Script: "#!/bin/sh\necho ${P}", Environment: self}},
+		{name: "other shell", shell: "/bin/sh", cmd: config.Cmd{Script: "echo ${P}", Environment: self}},
+		{name: "fish in a directory name", shell: "/opt/fish/bin/sh", cmd: config.Cmd{Script: "echo ${P}", Environment: self}},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			mockExec := &mocks.InterfaceMock{
+				RunFunc:    func(context.Context, string, *executor.RunOpts) ([]string, error) { return nil, nil },
+				UploadFunc: func(context.Context, string, string, *executor.UpDownOpts) error { return nil },
+				DeleteFunc: func(context.Context, string, *executor.DeleteOpts) error { return nil },
+			}
+			tt.cmd.Name, tt.cmd.SSHShell = "test", tt.shell
+			ec := execCmd{exec: mockExec, tsk: &config.Task{Name: "test"}, cmd: tt.cmd}
+			run := ec.Script
+			if tt.cmd.Wait.Command != "" {
+				run = ec.Wait
+			}
+			_, err := run(t.Context())
+			if tt.fails {
+				require.ErrorContains(t, err, "fish can't read ${P}, use $P")
+				assert.Empty(t, mockExec.RunCalls())
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+func Test_execCmd_checkFishLocalSh(t *testing.T) {
+	t.Setenv("SHELL", "/usr/bin/fish")
+	ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"},
+		cmd: config.Cmd{Name: "test", Script: "true", Condition: "! test {P} = x", LocalShell: "sh",
+			Environment: map[string]string{"P": "$P:/opt"}, Options: config.CmdOptions{Local: true}}}
+	_, err := ec.Script(t.Context())
+	require.ErrorContains(t, err, "fish can't read ${P}")
+
+	ec.cmd.LocalShell, ec.cmd.Condition = "/bin/sh", ""
+	_, _, _, err = ec.prepScript(t.Context(), &templater{braced: "P"}, "/bin/sh -c 'true'", nil)
+	require.NoError(t, err)
+}
+
 func Test_execCmd_EmptyCondition(t *testing.T) {
 	for _, cond := range []string{" ", "!", "! ", "$CHECK", "!{CHECK}", "${CHECK} {CHECK} # note",
 		"$CHECK\n{CHECK}", "! $CHECK\n{CHECK}", "#!/bin/sh\n$CHECK\n"} {
@@ -1801,7 +1917,7 @@ func Test_execCmd_prepScriptRemovesPartialFile(t *testing.T) {
 	const limitEnv = "SPOT_TEST_FILE_LIMIT"
 	if os.Getenv(limitEnv) != "" {
 		ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"}}
-		_, _, _, err := ec.prepScript(t.Context(), "", strings.NewReader(strings.Repeat("echo test\n", 500000)))
+		_, _, _, err := ec.prepScript(t.Context(), ec.templater(), "", strings.NewReader(strings.Repeat("echo test\n", 500000)))
 		require.ErrorContains(t, err, "can't copy script to temporary file")
 		return
 	}
@@ -1969,6 +2085,24 @@ func Test_execCmdWithTmp(t *testing.T) {
 				assert.Equal(t, []string{tt.want}, out)
 			})
 		}
+	})
+
+	t.Run("captured text in a sudo copy", func(t *testing.T) {
+		env, captured := map[string]string{"CAP": "v-{NAME}", "NAME": "n"}, map[string]bool{"CAP": true}
+		cp := config.CopyInternal{Source: "testdata/inventory.yml", Dest: "/tmp/cap-single-$CAP"}
+		ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Options: config.CmdOptions{Sudo: true},
+			Environment: env, Captured: captured, Copy: cp}}
+		_, err := ec.Copy(ctx)
+		require.NoError(t, err)
+
+		cp.Dest = "/tmp/cap-list-$CAP"
+		ec.cmd.Copy, ec.cmd.MCopy = config.CopyInternal{}, []config.CopyInternal{cp}
+		_, err = ec.Mcopy(ctx)
+		require.NoError(t, err)
+
+		out, err := sess.Run(ctx, "ls /tmp | grep cap-", nil)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"cap-list-v-{NAME}", "cap-single-v-{NAME}"}, out)
 	})
 
 	t.Run("copy a backslash-escaped single file with sudo into a directory", func(t *testing.T) {
@@ -2393,7 +2527,7 @@ func Test_execCmd_prepScript(t *testing.T) {
 
 	t.Run("single line command, no temp files", func(t *testing.T) {
 		ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}}
-		cmd, script, teardown, err := ec.prepScript(ctx, "echo hello", nil)
+		cmd, script, teardown, err := ec.prepScript(ctx, ec.templater(), "echo hello", nil)
 		require.NoError(t, err)
 		assert.Equal(t, "echo hello", cmd)
 		assert.Empty(t, script)
@@ -2409,7 +2543,7 @@ func Test_execCmd_prepScript(t *testing.T) {
 		log.SetOutput(&buf)
 		defer log.SetOutput(os.Stdout)
 
-		cmd, _, teardown, err := ec.prepScript(ctx, "", bytes.NewBufferString(input))
+		cmd, _, teardown, err := ec.prepScript(ctx, ec.templater(), "", bytes.NewBufferString(input))
 		require.NoError(t, err)
 		require.NotNil(t, teardown)
 		defer teardown()
@@ -2437,7 +2571,7 @@ func Test_execCmd_prepScript(t *testing.T) {
 		defer log.SetOutput(os.Stdout)
 
 		ec := execCmd{exec: invalidSess, tsk: &config.Task{Name: "test"}}
-		_, _, _, err := ec.prepScript(ctx, "", bytes.NewBufferString("echo test"))
+		_, _, _, err := ec.prepScript(ctx, ec.templater(), "", bytes.NewBufferString("echo test"))
 		require.Error(t, err)
 
 		// verify local temp file was removed even on error (check logs)
