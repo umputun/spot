@@ -134,7 +134,7 @@ func (cmd *Cmd) GetWait(render func(string) string) (command string, rdr io.Read
 }
 
 // GetCondition returns a condition command as a string and an io.Reader based on whether the command is a single line or multiline.
-// render is used as in GetScript.
+// both are empty for a condition that is blank after render. render is used as in GetScript.
 func (cmd *Cmd) GetCondition(render func(string) string) (command string, rdr io.Reader, inverted bool) {
 	if cmd.Condition == "" {
 		return "", nil, false
@@ -147,11 +147,19 @@ func (cmd *Cmd) GetCondition(render func(string) string) (command string, rdr io
 	elems := strings.Split(cond, "\n")
 	if len(elems) > 1 {
 		log.Printf("[DEBUG] condition %q is multiline, using script file", cmd.Name)
-		return "", cmd.scriptFile(cond, nil, render), inverted
+		head, body := cmd.scriptParts(cond, nil, render)
+		if strings.TrimSpace(body) == "" {
+			return "", nil, inverted
+		}
+		return "", strings.NewReader(head + body), inverted
 	}
 
 	log.Printf("[DEBUG] condition %q is single line, using condition string", cmd.Name)
-	return cmd.scriptCommand(cond, render), nil, inverted
+	body := cmd.commandBody(cond, render)
+	if strings.TrimSpace(body) == "" {
+		return "", nil, inverted
+	}
+	return cmd.wrapCommand(body, render), nil, inverted
 }
 
 // scriptCommand makes a command for the shell from a single-line script, with the exports ahead of it.
@@ -159,7 +167,17 @@ func (cmd *Cmd) scriptCommand(inp string, render func(string) string) string {
 	if inp == "" {
 		return ""
 	}
+	return cmd.wrapCommand(cmd.commandBody(inp, render), render)
+}
 
+// commandBody returns a single-line script without its trailing comment and with the variables filled in.
+func (cmd *Cmd) commandBody(inp string, render func(string) string) string {
+	// the comment goes before render, a "#" in a variable's value is not a comment
+	return render(strings.TrimSpace(cmd.stripTrailingComment(strings.TrimSpace(inp))))
+}
+
+// wrapCommand makes a command for the shell from a body with the variables filled in already.
+func (cmd *Cmd) wrapCommand(script string, render func(string) string) string {
 	// add environment variables
 	envs := cmd.genEnv()
 	var body string
@@ -179,8 +197,7 @@ func (cmd *Cmd) scriptCommand(inp string, render func(string) string) string {
 		body += strings.Join(secrets, "; ") + "; "
 	}
 
-	// the comment goes before render, a "#" in a variable's value is not a comment
-	body += render(strings.TrimSpace(cmd.stripTrailingComment(strings.TrimSpace(inp))))
+	body += script
 	return fmt.Sprintf("%s -c '%s'", render(cmd.shell()), shellquote.Single(body))
 }
 
@@ -259,6 +276,12 @@ func (cmd *Cmd) stripTrailingComment(s string) string {
 // scriptFile returns a reader for script file. All the lines in the command used as a script, with hashbang,
 // set -e and environment variables.
 func (cmd *Cmd) scriptFile(inp string, register []string, render func(string) string) (r io.Reader) {
+	head, body := cmd.scriptParts(inp, register, render)
+	return strings.NewReader(head + body)
+}
+
+// scriptParts returns the generated start of a script file and the script's own lines, with the variables filled in.
+func (cmd *Cmd) scriptParts(inp string, register []string, render func(string) string) (start, body string) {
 	var head, buf bytes.Buffer          // secrets go between them and are not rendered
 	inp = strings.TrimPrefix(inp, "\n") // trim leading newline if present; can be due to multiline yaml format
 	lines := strings.Split(inp, "\n")
@@ -281,7 +304,7 @@ func (cmd *Cmd) scriptFile(inp string, register []string, render func(string) st
 		secrets.WriteString(fmt.Sprintf("export %s\n", secret))
 	}
 	if customShebang {
-		buf.WriteString("set -e\n") // after the exports, so bash keeps going past an invalid export name
+		secrets.WriteString("set -e\n") // after the exports, so bash keeps going past an invalid export name
 	}
 
 	for _, line := range lines {
@@ -314,7 +337,7 @@ func (cmd *Cmd) scriptFile(inp string, register []string, render func(string) st
 		}
 	}
 
-	return strings.NewReader(render(head.String()) + secrets.String() + render(buf.String()))
+	return render(head.String()) + secrets.String(), render(buf.String())
 }
 
 type exportInfo struct {

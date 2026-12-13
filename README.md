@@ -646,7 +646,7 @@ Task-level sudo with password example:
 
 ### Command conditionals
 
-`cond`: defines a condition for the command to be executed. The condition is a valid shell command that will be executed on the remote host(s) and if it returns 0, the primary command will be executed. For example, `cond: "test -f /tmp/foo"` will execute the primary script command only if the file `/tmp/foo` exists. The condition can be reversed by adding `!` prefix, i.e. `! test -f /tmp/foo` will pass only if the file `/tmp/foo` doesn't exist.
+`cond`: defines a condition for the command to be executed. The condition is a valid shell command that will be executed on the remote host(s) and if it returns 0, the primary command will be executed. For example, `cond: "test -f /tmp/foo"` will execute the primary script command only if the file `/tmp/foo` exists. The condition can be reversed by adding `!` prefix, i.e. `! test -f /tmp/foo` will pass only if the file `/tmp/foo` doesn't exist. With `cond: ""` there is no condition. Any other condition that is blank after Spot fills in the variables, such as `$CHECK` with an empty `CHECK` in `env`, fails the command. To test a variable, use `test -n "$CHECK"`.
 
 example installing curl package if not installed already:
 

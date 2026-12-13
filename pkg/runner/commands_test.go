@@ -1775,16 +1775,26 @@ func Test_execCmd_SingleLineLocal(t *testing.T) {
 }
 
 func Test_execCmd_EmptyCondition(t *testing.T) {
-	for _, cond := range []string{" ", "!", "! "} {
+	for _, cond := range []string{" ", "!", "! ", "$CHECK", "!{CHECK}", "${CHECK} {CHECK} # note",
+		"$CHECK\n{CHECK}", "! $CHECK\n{CHECK}", "#!/bin/sh\n$CHECK\n"} {
 		t.Run(cond, func(t *testing.T) {
 			outFile := filepath.Join(t.TempDir(), "out")
 			ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"},
-				cmd: config.Cmd{Name: "test", Script: "touch " + outFile, Condition: cond}}
+				cmd: config.Cmd{Name: "test", Script: "touch " + outFile, Condition: cond, Environment: map[string]string{"CHECK": ""}}}
 			_, err := ec.Script(t.Context())
 			require.ErrorContains(t, err, "empty command")
 			assert.NoFileExists(t, outFile)
 		})
 	}
+
+	t.Run("one empty line of two", func(t *testing.T) {
+		outFile := filepath.Join(t.TempDir(), "out")
+		ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"},
+			cmd: config.Cmd{Name: "test", Script: "touch " + outFile, Condition: "$CHECK\ntrue", Environment: map[string]string{"CHECK": ""}}}
+		_, err := ec.Script(t.Context())
+		require.NoError(t, err)
+		assert.FileExists(t, outFile)
+	})
 }
 
 func Test_execCmd_prepScriptRemovesPartialFile(t *testing.T) {
