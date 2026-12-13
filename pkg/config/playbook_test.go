@@ -407,6 +407,19 @@ func TestPlayBook_TaskOverrideEnv(t *testing.T) {
 	assert.Equal(t, "v2", cmd.Environment["k2"])
 }
 
+func TestPlayBook_CapturedVars(t *testing.T) {
+	p := PlayBook{Tasks: []Task{{Name: "t1", Commands: []Cmd{{Name: "c1", Environment: map[string]string{"SET": "mine"}}, {Name: "c2"}}}},
+		overrides: &Overrides{Environment: map[string]string{"OVER": "cli"}}}
+	p.UpdateRegisteredVars(map[string]string{"SET": "out", "OVER": "out", "NEW": "out"})
+
+	tsk, err := p.Task("t1")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]string{"SET": "mine", "OVER": "cli", "NEW": "out"}, tsk.Commands[0].Environment)
+	assert.Equal(t, map[string]bool{"NEW": true}, tsk.Commands[0].Captured)
+	assert.Equal(t, map[string]string{"SET": "out", "OVER": "cli", "NEW": "out"}, tsk.Commands[1].Environment)
+	assert.Equal(t, map[string]bool{"SET": true, "NEW": true}, tsk.Commands[1].Captured)
+}
+
 func TestTargetHosts(t *testing.T) {
 	p := &PlayBook{
 		User: "defaultuser",
@@ -1258,6 +1271,8 @@ func TestPlayBook_AllSecretValuesEscapedForms(t *testing.T) {
 		{name: "exported in the quoted debug line", secret: `p$s`, printed: `p'\\\\'$s`},
 		{name: "passed on as a variable in a single-line command", secret: `p'a$s"s`, printed: `p'\''a$s'\\'"s`},
 		{name: "passed on as a variable in the quoted debug line", secret: `p$s"s`, printed: `p$s'\\\\'\"s`},
+		{name: "captured in single quotes", secret: "p$a`s", printed: "p\\$a`s"},
+		{name: "captured in single quotes and used in another value", secret: "p$a\"`s", printed: "p\\$a\\\"`s"},
 		{name: "lines joined by the echo report", secret: "line1\r\n\nline2\n", printed: "line1; line2"},
 		{name: "final newline kept", secret: "line1\nline2\n", printed: "line1\nline2\n"},
 	}

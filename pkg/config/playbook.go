@@ -534,6 +534,7 @@ func (p *PlayBook) Task(name string) (*Task, error) {
 					res.Commands[cmdIdx].Environment = make(map[string]string)
 				}
 				res.Commands[cmdIdx].Environment[envKey] = envVal
+				delete(res.Commands[cmdIdx].Captured, envKey)
 			}
 		}
 	}
@@ -596,13 +597,15 @@ func (p *PlayBook) AllSecretValues() []string {
 		// sh, bash and dash join the lines with spaces in an unquoted "echo setvar NAME=${NAME}"
 		joined := strings.Join(strings.FieldsFunc(secret, func(r rune) bool { return strings.ContainsRune(" \t\n", r) }), " ")
 
-		// commands carry secrets escaped: in double quotes by getSecrets, or by genEnv when a script exports one, and
-		// a single-line command has those in single quotes. a sudo password and a line command text are in single
-		// quotes only. the --dbg "run ssh command %q" line in pkg/executor/remote.go quotes the command again
-		forms := make([]string, 0, 22)
+		// commands carry secrets escaped: in double quotes by getSecrets, or by the runner when a script exports one,
+		// with "\$" if it did so in single quotes, and a single-line command has those in single quotes. a sudo password
+		// and a line command text are in single quotes only. the --dbg "run ssh command %q" line in
+		// pkg/executor/remote.go quotes the command again
+		dollars := func(s string) string { return strings.ReplaceAll(s, "$", `\$`) }
+		forms := make([]string, 0, 34)
 		for _, v := range []string{secret, joined, strings.TrimSpace(joined)} { // a captured variable is trimmed
 			forms = append(forms, shellquote.SedReplacement(v))
-			for _, f := range []string{v, secretQuoter.Replace(v), p.quoteInner(v)} {
+			for _, f := range []string{v, dollars(v), secretQuoter.Replace(v), p.quoteInner(v), dollars(p.quoteInner(v))} {
 				forms = append(forms, f, shellquote.Single(f))
 			}
 		}
@@ -678,16 +681,8 @@ func (p *PlayBook) UpdateRegisteredVars(vars map[string]string) {
 	log.Printf("[DEBUG] update registered vars %+v", vars)
 	for k, v := range vars {
 		for _, tsk := range p.Tasks {
-			for i, c := range tsk.Commands {
-				env := c.Environment
-				if env == nil {
-					env = make(map[string]string)
-				}
-				if _, ok := env[k]; ok { // don't allow override already set vars. TODO: not sure if this is correct
-					continue
-				}
-				env[k] = v
-				tsk.Commands[i].Environment = env
+			for i := range tsk.Commands {
+				tsk.Commands[i].SetCaptured(k, v)
 			}
 		}
 	}

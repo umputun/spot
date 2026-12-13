@@ -985,6 +985,183 @@ func TestProcess_onErrorKeepsErrorTextOutOfShell(t *testing.T) {
 	}
 }
 
+func TestProcess_RunEnvReferences(t *testing.T) {
+	const capture = "{name: cap, script: \"export CAP='v-{NAME}'\"}, "
+	tbl := []struct {
+		name, cmds, want string
+		err              string
+	}{
+		{name: "one reference single quotes", cmds: `{script: "echo '$FOO' >> OUT", env: {BAR: yyy, FOO: xxx$BAR}}`, want: "xxxyyy"},
+		{name: "chain in the environment", cmds: `{script: "printenv A >> OUT", env: {A: x$B, B: "y${C}", C: "{D}z", D: d}}`, want: "xydz"},
+		{name: "chain in a script file", cmds: `{script: "printenv A >> OUT\necho '$A' >> OUT", env: {A: x$B, B: y$C, C: z}}`, want: "xyz\nxyz"},
+		{name: "escaped dollar in a nested value", cmds: `{script: "printenv A >> OUT; echo \"$A\" >> OUT", env: {A: "u:$B@h", B: 'p\$x'}}`,
+			want: "u:p$x@h\nu:p$x@h"},
+		{name: "quoted substitution in a nested value", cmds: `{script: "printenv A >> OUT", env: {A: "x$B", B: '$(echo "a  b")'}}`, want: "xa  b"},
+		{name: "two lines in a nested value", cmds: `{script: "printenv A >> OUT", env: {A: "x$B", B: "l1\nl2"}}`, want: "xl1\nl2"},
+		{name: "default in a value used by another", cmds: `{script: "printenv DB >> OUT", env: {A: "$DB", DB: "${DB1:-local}", DB1: remote}}`,
+			want: "remote"},
+		{name: "default from a longer name", cmds: `{script: "printenv DB >> OUT", env: {DB: "${DB1:-local}", DB1: remote}}`, want: "remote"},
+		{name: "default in a self used by another", cmds: `{script: "printenv P >> OUT", env: {A: "$P", DB: conf, P: "${DB:-$P}"}}`, want: "conf"},
+		{name: "default after a self used by another", cmds: `{script: "printenv P >> OUT", env: {A: "$P", P: "${Z:-$P}", Z: new}}`, want: "base"},
+		{name: "chain of defaults in a self", cmds: `{script: "printenv P >> OUT", env: {A: "$P", B: remote, C: "${B:-local}", P: "${C:-$P}"}}`,
+			want: "remote"},
+		{name: "default from a value that waits", cmds: `{script: "printenv B >> OUT", env: {A: "$P/a", B: "${A:-x}", P: "$P:/opt"}}`,
+			want: "base:/opt/a"},
+		{name: "default with a longer name than a value that waits", want: "base:x",
+			cmds: `{script: "printenv A >> OUT", env: {A: "$P", P: "$P:${APP:-x}"}}`},
+		{name: "default in an alias from a value that waits", want: "base",
+			cmds: `{script: "printenv B >> OUT", env: {A: "$P", B: $C, C: "${A:-x}", P: "$P"}}`},
+		{name: "self with a variable in its name", want: "base:/opt base:/opt base:/opt base:/optt1",
+			cmds: `{script: "echo $(printenv A) $Q_{SPOT_TASK} ${Q_{T}} {Q_{T}}$T >> OUT", env: {A: "{Q_{T}}", T: t1, Q_t1: "$Q_t1:/opt"}}`},
+		{name: "alias used without a dollar sign", want: "base:/opt/a 3",
+			cmds: `{script: "echo $(printenv B) $(printenv N) >> OUT", env: {A: "$P/a", P: "$P:/opt", B: "$(printenv A)", M: "$Q_n", N: "$((M + 1))", Q_n: "$((Q_n + $Q_n))"}}`},
+		{name: "word that looks like an alias", want: "base:/opt/A/bin base:/opt/A/bin/b",
+			cmds: `{script: "echo $(printenv A) $(printenv B) >> OUT", env: {A: "$P", B: "${A:-x}/b", P: "$P:/opt/A/bin"}}`},
+		{name: "default of a self sorted later", want: "base bas",
+			cmds: `{script: "echo $(printenv A) $(printenv B) >> OUT", env: {A: "${P:-x}", B: "${P%e}", P: "$P:/opt"}}`},
+		{name: "default of a self and a reference to another", want: "base:2",
+			cmds: `{script: "printenv A >> OUT", env: {A: "${P:-x}:$Q_n", P: "$P:/opt", Q_n: "$((Q_n + $Q_n))"}}`},
+		{name: "default next to a self with a word like the alias", want: "base:base:/A/bin",
+			cmds: `{script: "printenv A >> OUT", env: {A: "${P:-x}:$Q_t1", P: "$P:/opt", Q_t1: "$Q_t1:/A/bin"}}`},
+		{name: "self inside a default of another", want: "base:/opt",
+			cmds: `{script: "printenv A >> OUT", env: {A: "${UNSET_N:-$P}", P: "$P:/opt"}}`},
+		{name: "printed value that refers to itself", want: "base",
+			cmds: `{script: "printenv A >> OUT", env: {A: "$(printenv P)", P: "$P:/opt"}}`},
+		{name: "built-in under its own name", want: "t1 t1-c t1",
+			cmds: `{name: c, script: "echo $(printenv SPOT_TASK) $(printenv SPOT_COMMAND) $SPOT_TASK >> OUT", ` +
+				`env: {SPOT_TASK: "{SPOT_TASK}", SPOT_COMMAND: "$SPOT_TASK-$SPOT_COMMAND{SPOT_ERROR}"}}`},
+		{name: "self in the command name", want: "tool-base:/opt",
+			cmds: `{name: "tool-$P", script: "printenv A >> OUT", env: {A: "{SPOT_COMMAND}", P: "$P:/opt"}}`},
+		{name: "loop through the command name", err: "refer to each other: A -> B -> A",
+			cmds: `{name: "{B}", script: "touch OUT", env: {A: "{SPOT_COMMAND}", B: $A}}`},
+		{name: "name with a built-in in it", cmds: `{script: "V_t1=val", register: ["V_{SPOT_TASK}"]}, ` +
+			`{script: "echo '$V_{SPOT_TASK} ${V_{SPOT_TASK}} {V_$SPOT_TASK}' >> OUT; printenv E >> OUT", env: {E: "x{V_{SPOT_TASK}}"}}`,
+			want: "val val val\nxval"},
+		{name: "name with a value in it", cmds: `{script: "echo '$DIR_{T}/x ${DIR_$T} {DIR_{U}}' >> OUT; printenv E >> OUT", ` +
+			`env: {T: web, U: $T, DIR_web: /srv, E: "{DIR_{T}}"}}`, want: "/srv/x /srv /srv\n/srv"},
+		{name: "name with captured text in it", cmds: `{script: "export T=web"}, {script: "echo '{DIR_{T}}' >> OUT", env: {DIR_web: /srv}}`, want: "/srv"},
+		{name: "name with a value in it delete", cmds: `{script: "touch OUT.a OUT.b"}, ` +
+			`{delete: {path: "$DIR_{SPOT_TASK}.a"}, env: {DIR_t1: OUT}}, {delete: [{path: "{DIR_{T}}.b"}], env: {T: web, DIR_web: OUT}}, ` +
+			`{script: "ls OUT.a OUT.b 2>/dev/null | wc -l | tr -d ' ' >> OUT"}`, want: "0"},
+		{name: "loop through a name", cmds: `{script: "touch OUT", env: {A: "{D_{T}}", D_x: x, T: $A}}`, err: "refer to each other: A -> T -> A"},
+		{name: "adjacent references", cmds: `{script: "echo '$A$A$B' >> OUT", env: {A: a, B: b}}`, want: "aab"},
+		{name: "built-in in a value copy", cmds: `{script: "echo hi > OUT.src"}, {copy: {src: OUT.src, dst: OUT.$A}, env: {A: "{SPOT_TASK}"}}, ` +
+			`{script: "cat OUT.t1 >> OUT"}`, want: "hi"},
+		{name: "self environment", cmds: `{script: "printenv P >> OUT", env: {P: "$P:/opt"}}`, want: "base:/opt"},
+		{name: "self in braces environment", cmds: `{script: "printenv P >> OUT", env: {P: "${P}:{P}"}}`, want: "base:base"},
+		{name: "self command", cmds: `{script: "echo \"$P ${P} {P}\" >> OUT", env: {P: "$P:/opt"}}`, want: "base:/opt base:/opt base:/opt"},
+		{name: "self single quotes", cmds: `{script: "echo '$P' >> OUT", env: {P: "$P:/opt"}}`, want: "$P"},
+		{name: "self script file", cmds: `{script: "printenv P >> OUT\necho $P >> OUT", env: {P: "$P:/opt"}}`, want: "base:/opt\nbase:/opt"},
+		{name: "self used by names on both sides", cmds: `{script: "echo $(printenv A) $(printenv Z) >> OUT", ` +
+			`env: {A: "$P/a", P: "$P:/opt", Z: "{P}/z"}}`, want: "base:/opt/a base:/opt/z"},
+		{name: "self uses another self", cmds: `{script: "printenv P >> OUT", env: {P: "$P:$Q", Q: "$Q:/q"}}`, want: "base:baseq:/q"},
+		{name: "self next to another value", want: "base:/opttail base:/opttail base:/opttail",
+			cmds: `{script: "echo $(printenv A) $P$S \"$P{S}\" >> OUT", env: {P: "$P:/opt", S: tail, A: "$P$S"}}`},
+		{name: "self at the end of a value", want: "base:/opttail base:/opttail",
+			cmds: `{script: "echo $(printenv B) ${A}tail >> OUT", env: {P: "$P:/opt", A: "$P", B: "${A}tail"}}`},
+		{name: "self next to a value in its own", cmds: `{script: "printenv P >> OUT", env: {P: "$P$S", S: tail}}`, want: "basetail"},
+		{name: "self next to a value echo", cmds: `{script: "touch OUT"}, {echo: "$(echo $P >> OUT)", env: {P: "$P$S", S: tail}}`, want: "basetail"},
+		{name: "self cond", cmds: `{script: "touch OUT; echo ran >> OUT", cond: "test \"$P\" = base:/opt", env: {P: "$P:/opt"}}`, want: "ran"},
+		{name: "self wait", cmds: `{wait: {cmd: "echo $P >> OUT", timeout: 1s, interval: 10ms}, env: {P: "$P:/opt"}}`, want: "base:/opt"},
+		{name: "self line", cmds: `{script: "echo a > OUT"}, {line: {file: "OUT$E", match: zz, append: "$P"}, env: {P: "$P:/opt", E: ""}}`,
+			want: "a\n$P:/opt"},
+		{name: "captured text", cmds: capture + `{script: "echo '$CAP' >> OUT; printenv FOO >> OUT", env: {NAME: n, FOO: "pre-$CAP-{NAME}"}}`,
+			want: "v-{NAME}\npre-v-{NAME}-n"},
+		{name: "captured text script file", cmds: capture + `{script: "echo $CAP >> OUT\nprintenv FOO >> OUT", env: {NAME: n, FOO: "$CAP"}}`,
+			want: "v-{NAME}\nv-{NAME}"},
+		{name: "captured text copy", cmds: capture + `{script: "echo hi > OUT.src"}, {copy: {src: OUT.src, dst: OUT.$CAP}, env: {NAME: n}}, ` +
+			`{script: "cat 'OUT.v-{NAME}' >> OUT"}`, want: "hi"},
+		{name: "captured text list copy", cmds: capture + `{script: "echo hi > OUT.src"}, {copy: [{src: OUT.src, dst: OUT.$CAP}], env: {NAME: n}}, ` +
+			`{script: "cat 'OUT.v-{NAME}' >> OUT"}`, want: "hi"},
+		{name: "captured json in a substitution", cmds: `{script: "export H='{\"id\":\"a\"}'"}, ` +
+			`{script: "printenv F >> OUT", env: {F: "$(printf %s '$G')", G: $H}}`, want: `{"id":"a"}`},
+		{name: "captured tab and dollar", cmds: `{script: "export H='a\tb'\nexport D=\"p\\\\\\$x\""}, ` +
+			`{script: "printenv F >> OUT; printenv G >> OUT", env: {F: "x$H", G: "u:$D@h"}}`, want: "xa\tb\nu:p$x@h"},
+		{name: "captured text list delete", cmds: capture + `{script: "touch OUT.v-n 'OUT.v-{NAME}'"}, {delete: [{path: "OUT.$CAP"}], env: {NAME: n}}, ` +
+			`{script: "ls OUT.* | sed 's/.*out.//' >> OUT"}`, want: "v-n"},
+		{name: "captured text list sync", cmds: capture + `{script: "mkdir OUT.src; touch OUT.src/f"}, ` +
+			`{sync: [{src: OUT.src, dst: "OUT.$CAP"}], env: {NAME: n}}, {script: "ls 'OUT.v-{NAME}' >> OUT"}`, want: "f"},
+		{name: "captured dollar in another value", cmds: `{script: "export H='p$X'"}, {script: "printenv F >> OUT; echo \"$F\" >> OUT", ` +
+			`env: {F: "pre-$H-$Y", X: BAD, Y: y}}`, want: "pre-p$X-y\npre-p$X-y"},
+		{name: "captured dollar line", cmds: `{script: "echo a > OUT"}, {script: "export H='p$X'"}, ` +
+			`{line: {file: OUT, match: zz, append: "$F"}, env: {F: "pre-$H-$Y", X: BAD, Y: y}}`, want: "a\npre-p$X-y"},
+		{name: "captured text on_exit", cmds: `{script: "true", on_exit: "echo '$CAP' >> OUT", env: {NAME: n}}, {script: "export CAP='v-{NAME}'"}`,
+			want: "v-{NAME}"},
+		{name: "captured text on_exit without env", cmds: `{script: "true", on_exit: "echo '$CAP' >> OUT"}, {script: "export CAP=x"}`, want: "$CAP"},
+		{name: "captured text without env", cmds: capture + `{script: "echo '$CAP' >> OUT"}`, want: "v-{NAME}"},
+		{name: "built-in name with template text", cmds: `{name: "c {VER}", script: "echo '$SPOT_COMMAND' >> OUT", env: {VER: v1}}`, want: "c v1"},
+		{name: "built-in name that refers to itself", cmds: `{name: "c {VER}", script: "printenv VER >> OUT", env: {VER: "v{SPOT_COMMAND}"}}`, want: "vc "},
+		{name: "loop", cmds: `{name: c, script: "touch OUT", env: {A: x$B, B: "y{C}", C: $A}}`, err: "env values refer to each other: A -> B -> C -> A"},
+		{name: "loop on_exit runs", cmds: `{name: c, script: "echo script >> OUT", on_exit: "echo exit >> OUT", env: {A: x$B, B: y$A}}`,
+			want: "exit", err: "env values refer to each other: A -> B -> A"},
+		{name: "loop ignored error", cmds: `{script: "echo one >> OUT", env: {A: x$B, B: y$A}, options: {ignore_errors: true}}, {script: "echo two >> OUT"}`,
+			want: "two"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			t.Setenv("P", "base")
+			t.Setenv("Q", "baseq")
+			t.Setenv("Q_t1", "base")
+			t.Setenv("Q_n", "1")
+			dir := t.TempDir()
+			out, pbFile := filepath.Join(dir, "out"), filepath.Join(dir, "spot.yml")
+			body := "tasks: [{name: t1, commands: [" + strings.ReplaceAll(tt.cmds, "OUT", out) + "]}]\n"
+			require.NoError(t, os.WriteFile(pbFile, []byte(body), 0o600))
+			pbook, err := config.New(pbFile, nil, nil)
+			require.NoError(t, err)
+			p := Process{Concurrency: 1, Playbook: pbook, Local: true, Logs: executor.MakeLogs(false, true, nil)}
+
+			_, err = p.Run(t.Context(), "t1", "localhost")
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+			} else {
+				require.NoError(t, err)
+			}
+			if tt.want == "" {
+				require.NoFileExists(t, out)
+				return
+			}
+			res, err := os.ReadFile(out)
+			require.NoError(t, err)
+			require.Equal(t, tt.want+"\n", string(res))
+		})
+	}
+}
+
+func TestProcess_onErrorEnv(t *testing.T) {
+	tbl := []struct {
+		name, onError, want string
+		env                 map[string]string
+		captured            map[string]bool
+	}{
+		{name: "chain", onError: "echo '$A' > OUT", env: map[string]string{"A": "x$B", "B": "y$C", "C": "z"}, want: "xyz"},
+		{name: "self", onError: `echo "$P {P}" > OUT`, env: map[string]string{"P": "$P:/opt"}, want: "base:/opt base:/opt"},
+		{name: "error text in a value is empty", onError: "echo '[$E] $SPOT_ERROR' > OUT", env: map[string]string{"E": "{SPOT_ERROR}"}, want: "[] boom"},
+		{name: "lines from a value", onError: "$HOOK", env: map[string]string{"HOOK": "true\necho '$V' > OUT", "V": "v"}, want: "v"},
+		{name: "captured text", onError: "echo '$CAP' > OUT", env: map[string]string{"CAP": "v-{N}", "N": "n"}, captured: map[string]bool{"CAP": true}, want: "v-{N}"},
+		{name: "loop", onError: "echo ran > OUT", env: map[string]string{"A": "x$B", "B": "y$A"}, want: "ran"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			t.Setenv("P", "base")
+			out := filepath.Join(t.TempDir(), "out")
+			env := map[string]string{}
+			for k, v := range tt.env {
+				env[k] = strings.ReplaceAll(v, "OUT", out)
+			}
+			tsk := &config.Task{Name: "task1", OnError: strings.ReplaceAll(tt.onError, "OUT", out)}
+			p := Process{Logs: executor.MakeLogs(false, true, nil)}
+			p.onError(t.Context(), &execCmdErr{err: errors.New("boom"),
+				exec: execCmd{tsk: tsk, hostAddr: "h1:22", cmd: config.Cmd{Environment: env, Captured: tt.captured}}})
+			res, err := os.ReadFile(out)
+			require.NoError(t, err)
+			require.Equal(t, tt.want+"\n", string(res))
+		})
+	}
+}
+
 func TestProcess_RunWithPlaybookTempDir(t *testing.T) {
 	ctx := context.Background()
 	testingHostAndPort, teardown := startTestContainer(t)
