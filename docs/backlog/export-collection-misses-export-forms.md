@@ -20,6 +20,8 @@ per line, so other valid forms are lost or break the command:
   command's own `env` can still supply it. The table case "multiline command with shebang
   on non-first line" in `command_test.go` pins this: its `export BAR` gets no setvar line.
 
+- `exportFOO=x` is taken for an export of `FOO`, since no space is required after `export`.
+
 Splitting the arguments into separate names fixes the common cases; values with spaces or quotes
 make a full parse harder, which is the open question. Surfaced by the revmux review of the secrets
 export branch.
