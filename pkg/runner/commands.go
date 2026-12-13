@@ -1016,12 +1016,9 @@ func (ec *execCmd) wrapWithSudo(cmd string) string {
 	if ec.cmd.Options.SudoPassword != "" && ec.cmd.Secrets != nil {
 		password, ok := ec.cmd.Secrets[ec.cmd.Options.SudoPassword]
 		if ok && password != "" {
-			// escape single quotes in password to prevent shell injection
-			// in bash, ' is escaped as '\'' inside single quotes
-			escapedPassword := strings.ReplaceAll(password, "'", "'\\''")
 			// use printf to pipe password to sudo -S
 			// note: password will be briefly visible in process list on remote host
-			return fmt.Sprintf("printf '%%s\\n' '%s' | sudo -S %s", escapedPassword, cmd)
+			return fmt.Sprintf("printf '%%s\\n' '%s' | sudo -S %s", shellquote.Single(password), cmd)
 		}
 		if !ok {
 			log.Printf("[WARN] sudo_password refers to missing secret key: %s", ec.cmd.Options.SudoPassword)

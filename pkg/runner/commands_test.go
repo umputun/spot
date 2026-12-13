@@ -11,6 +11,7 @@ import (
 	"log"
 	"math/rand"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -2307,6 +2308,27 @@ func Test_execCmd_wrapWithSudo(t *testing.T) {
 		result := ec.wrapWithSudo("ls -la")
 		assert.Equal(t, "printf '%s\\n' 'pass'\\''word' | sudo -S ls -la", result,
 			"password with single quotes should be properly escaped")
+	})
+
+	t.Run("sudo with password containing backslashes", func(t *testing.T) {
+		ec := &execCmd{
+			cmd: config.Cmd{
+				Options: config.CmdOptions{Sudo: true, SudoPassword: "my_sudo_key"},
+				Secrets: map[string]string{"my_sudo_key": `pa\\ss\`},
+			},
+		}
+		result := strings.ReplaceAll(ec.wrapWithSudo("true"), " | sudo -S true", "")
+		for _, shell := range []string{"sh", "bash", "dash", "zsh", "fish"} {
+			t.Run(shell, func(t *testing.T) {
+				path, err := exec.LookPath(shell)
+				if err != nil {
+					t.Skipf("%s is not installed", shell)
+				}
+				out, err := exec.Command(path, "-c", result).Output()
+				require.NoError(t, err)
+				assert.Equal(t, `pa\\ss\`+"\n", string(out))
+			})
+		}
 	})
 
 	t.Run("sudo with password containing multiple special chars", func(t *testing.T) {
