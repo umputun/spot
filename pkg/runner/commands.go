@@ -921,7 +921,7 @@ var predefinedVars = []string{"SPOT_REMOTE_HOST", "SPOT_REMOTE_NAME", "SPOT_COMM
 	"SPOT_REMOTE_ADDR", "SPOT_REMOTE_PORT", "SPOT_ERROR"}
 
 // shellNameRe matches a name the shell can read as a variable, such as $NAME, ${NAME:-default} or NAME in $((NAME + 1))
-var shellNameRe = regexp.MustCompile(`(\$\{?)?([A-Za-z_][A-Za-z0-9_]*)`)
+var shellNameRe = regexp.MustCompile(`(\$\{?)?([A-Za-z_][A-Za-z0-9_]*)(\}?)`)
 
 // fillMode defines how variables are filled in
 type fillMode struct {
@@ -970,9 +970,9 @@ func (tm *templater) exports() (res []string) {
 	return res
 }
 
-// exportOrder returns the names from vals, the values ready for the shell, sorted. a name waits for the ones its value
-// has in it if they refer to themselves, as these are left to the shell, or if they are sorted ahead, such as DB1 in
-// ${DB1:-default}.
+// exportOrder returns the names from vals, the values ready for the shell, sorted. only a value with $NAME or ${NAME} of
+// a name that refers to itself waits for it, as this one is left to the shell. any other mention of a name, such as
+// ${NAME:-default}, keeps the two sorted.
 func (tm *templater) exportOrder(vals map[string]string) (res []string) {
 	names := slices.Collect(maps.Keys(vals))
 	slices.SortFunc(names, func(a, b string) int { return strings.Compare(a+"=", b+"=") }) // DB="${DB1:-x}" goes after DB1
@@ -981,12 +981,15 @@ func (tm *templater) exportOrder(vals map[string]string) (res []string) {
 	uses, mentions := make(map[string][]string), make(map[string][]string)
 	for i, name := range names {
 		for _, m := range shellNameRe.FindAllStringSubmatch(vals[name], -1) {
+			whole := m[1] == "$" || m[1] == "${" && m[3] == "}"
 			switch other := m[2]; {
 			case other == name:
-			case m[1] != "" && selfRef(other):
+			case whole && selfRef(other):
 				uses[name] = append(uses[name], other)
 			case slices.Contains(names[:i], other):
 				mentions[name] = append(mentions[name], other)
+			case slices.Contains(names[i:], other):
+				mentions[other] = append(mentions[other], name)
 			}
 		}
 	}
@@ -997,7 +1000,10 @@ func (tm *templater) exportOrder(vals map[string]string) (res []string) {
 			return !slices.ContainsFunc(uses[name], left) && !slices.ContainsFunc(mentions[name], left)
 		})
 		if next < 0 { // a mention can be just a word, so it gives way to a reference
-			next = slices.IndexFunc(names, func(name string) bool { return selfRef(name) && !slices.ContainsFunc(uses[name], left) })
+			next = slices.IndexFunc(names, func(name string) bool {
+				used := slices.ContainsFunc(names, func(other string) bool { return slices.Contains(uses[other], name) })
+				return used && !slices.ContainsFunc(uses[name], left)
+			})
 		}
 		next = max(0, next)
 		res = append(res, names[next])
