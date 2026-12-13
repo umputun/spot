@@ -10,7 +10,6 @@ import (
 	"log"
 	"math/rand"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -21,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/umputun/spot/internal/shellquote"
 	"github.com/umputun/spot/pkg/config"
 	cmocks "github.com/umputun/spot/pkg/config/mocks"
 	"github.com/umputun/spot/pkg/executor"
@@ -1112,23 +1112,6 @@ func Test_execEcho(t *testing.T) {
 	})
 }
 
-func Test_singleQuotedReachesShellUnchanged(t *testing.T) {
-	values := []string{`location ~ \.php$ {`, `it's \1`, `C:\\dir`, `a\'b`, `end\`}
-	for _, shell := range []string{"sh", "bash", "dash", "zsh", "fish"} {
-		t.Run(shell, func(t *testing.T) {
-			path, err := exec.LookPath(shell)
-			if err != nil {
-				t.Skipf("%s is not installed", shell)
-			}
-			for _, v := range values {
-				out, err := exec.Command(path, "-c", fmt.Sprintf("printf %%s '%s'", singleQuoted(v))).Output()
-				require.NoError(t, err)
-				assert.Equal(t, v, string(out))
-			}
-		})
-	}
-}
-
 func Test_execLine(t *testing.T) {
 	testingHostAndPort, teardown := startTestContainer(t)
 	defer teardown()
@@ -1809,7 +1792,7 @@ func Test_execCmdWithTmp(t *testing.T) {
 				_, err = ec.Copy(ctx)
 				require.NoError(t, err)
 				for _, f := range tt.files {
-					out, err := sess.Run(ctx, "stat -c '%A' '"+singleQuoted(tt.dst+"/"+f)+"'", nil)
+					out, err := sess.Run(ctx, "stat -c '%A' '"+shellquote.Single(tt.dst+"/"+f)+"'", nil)
 					require.NoError(t, err)
 					require.Len(t, out, 1)
 					assert.Regexp(t, "^-rwx", out[0], f)

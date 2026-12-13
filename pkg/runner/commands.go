@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/umputun/spot/internal/shellquote"
 	"github.com/umputun/spot/pkg/config"
 	"github.com/umputun/spot/pkg/executor"
 )
@@ -267,7 +268,7 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 		// a single file is staged under its own name, so mv puts it into dst when dst is a directory and renames
 		// it otherwise, like cp would. the name comes from the local disk, so it is quoted for the remote shell
 		tmpDest = tmpRemoteDir + "/" + name
-		mvSrc = "'" + singleQuoted(tmpDest) + "'"
+		mvSrc = "'" + shellquote.Single(tmpDest) + "'"
 	}
 
 	// upload to a temporary directory with mkdir
@@ -284,7 +285,7 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 
 	if ec.cmd.Copy.ChmodX {
 		// chmod the staged files, not dst: dst may be the directory they land in, and mv keeps their mode
-		chmodCmd := fmt.Sprintf("chmod -R +x '%s'", singleQuoted(tmpDest))
+		chmodCmd := fmt.Sprintf("chmod -R +x '%s'", shellquote.Single(tmpDest))
 		if _, err := ec.exec.Run(ctx, chmodCmd, discardOutput); err != nil {
 			return resp, ec.errorFmt("can't chmod +x file on %s: %w", ec.hostAddr, err)
 		}
@@ -296,7 +297,7 @@ func (ec *execCmd) copyPush(ctx context.Context, src, dst string) (resp execCmdR
 		// last without relying on GNU mv -t. busybox find reports only the last -exec + batch, so rmdir is
 		// what fails the copy when any file was left unmoved
 		mvCmd = fmt.Sprintf("mkdir -p %s\nfind '%s' -mindepth 1 -maxdepth 1 -exec sh -c 'mv -f -- \"$@\" \"$0\"' %s '{}' +\nrmdir '%s'",
-			dst, singleQuoted(tmpDest), dst, singleQuoted(tmpDest))
+			dst, shellquote.Single(tmpDest), dst, shellquote.Single(tmpDest))
 	}
 	if ec.cmd.Copy.Mkdir {
 		mvCmd = fmt.Sprintf("mkdir -p %s\n%s", filepath.Dir(dst), mvCmd) // create directory before moving
@@ -628,12 +629,6 @@ func (ec *execCmd) Echo(ctx context.Context) (resp execCmdResp, err error) {
 	return resp, nil
 }
 
-// singleQuoted escapes s for use inside a single-quoted shell string. quotes and backslashes
-// are written outside the quotes, as fish treats \\ and \' as escapes even inside them.
-func singleQuoted(s string) string {
-	return strings.NewReplacer(`'`, `'\''`, `\`, `'\\'`).Replace(s)
-}
-
 // Line modifies file content by operating on lines that match a regex pattern.
 // It supports three operations: delete lines, replace lines, or append a line if pattern not found.
 func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
@@ -677,7 +672,7 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 	case ec.cmd.Line.Delete:
 		operation = "delete"
 		// use sed to delete lines matching the pattern
-		operationCmd = fmt.Sprintf("sed -i '\\|%s|d' %s", singleQuoted(match), file)
+		operationCmd = fmt.Sprintf("sed -i '\\|%s|d' %s", shellquote.Single(match), file)
 
 	case replace != "":
 		operation = "replace"
@@ -692,14 +687,12 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 		if body == sedMatch || (len(body)-len(strings.TrimRight(body, `\`)))%2 == 1 {
 			sedMatch += ".*$"
 		}
-		// the replacement is literal text: escape what sed treats specially, then the quote
-		sedReplace := strings.NewReplacer(`\`, `\\`, "&", `\&`, "|", `\|`).Replace(replace)
-		operationCmd = fmt.Sprintf("sed -i 's|%s|%s|' %s", singleQuoted(sedMatch), singleQuoted(sedReplace), file)
+		operationCmd = fmt.Sprintf("sed -i 's|%s|%s|' %s", shellquote.Single(sedMatch), shellquote.SedReplacement(replace), file)
 
 	case appendLine != "":
 		operation = "append"
 		// first check if the pattern exists in the file
-		checkCmd := fmt.Sprintf("grep -q -e '%s' %s", singleQuoted(match), file)
+		checkCmd := fmt.Sprintf("grep -q -e '%s' %s", shellquote.Single(match), file)
 		checkCmd = ec.wrapWithSudo(checkCmd)
 		if _, err := ec.exec.Run(ctx, checkCmd, discardOutput); err == nil {
 			// pattern found, skip
@@ -716,9 +709,9 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 			sep = `\n`
 		}
 		if ec.cmd.Options.Sudo {
-			operationCmd = fmt.Sprintf("printf '%s%%s\\n' '%s' | sudo tee -a %s > /dev/null", sep, singleQuoted(appendLine), file)
+			operationCmd = fmt.Sprintf("printf '%s%%s\\n' '%s' | sudo tee -a %s > /dev/null", sep, shellquote.Single(appendLine), file)
 		} else {
-			operationCmd = fmt.Sprintf("printf '%s%%s\\n' '%s' | tee -a %s > /dev/null", sep, singleQuoted(appendLine), file)
+			operationCmd = fmt.Sprintf("printf '%s%%s\\n' '%s' | tee -a %s > /dev/null", sep, shellquote.Single(appendLine), file)
 		}
 
 	default:
