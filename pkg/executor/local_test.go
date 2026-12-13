@@ -1164,6 +1164,37 @@ func TestLocal_SyncDeleteKeepsExcluded(t *testing.T) {
 	})
 }
 
+func TestLocal_SyncDeleteUnreadableDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any directory")
+	}
+	setup := func(t *testing.T) (srcDir, dstDir string) {
+		t.Helper()
+		srcDir, dstDir = t.TempDir(), t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dstDir, "stale.txt"), []byte("x"), 0o600))
+		locked := filepath.Join(dstDir, "data")
+		require.NoError(t, os.Mkdir(locked, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+		return srcDir, dstDir
+	}
+	l := &Local{}
+
+	t.Run("excluded", func(t *testing.T) {
+		srcDir, dstDir := setup(t)
+		_, err := l.Sync(context.Background(), srcDir, dstDir, &SyncOpts{Delete: true, Exclude: []string{"data/*"}})
+		require.NoError(t, err)
+		assert.DirExists(t, filepath.Join(dstDir, "data"))
+		assert.NoFileExists(t, filepath.Join(dstDir, "stale.txt"))
+	})
+
+	t.Run("not excluded", func(t *testing.T) {
+		srcDir, dstDir := setup(t)
+		_, err := l.Sync(context.Background(), srcDir, dstDir, &SyncOpts{Delete: true})
+		require.ErrorIs(t, err, os.ErrPermission)
+		assert.FileExists(t, filepath.Join(dstDir, "stale.txt"))
+	})
+}
+
 func TestLocal_removeExtraDstFiles_InvalidDstPath(t *testing.T) {
 	l := &Local{}
 	src := t.TempDir()

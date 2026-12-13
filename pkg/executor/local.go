@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
@@ -271,7 +272,8 @@ func (l *Local) syncSrcToDst(ctx context.Context, src, dst string, excl []string
 func (l *Local) removeExtraDstFiles(ctx context.Context, src, dst string, excl []string) error {
 	var pathsToDelete []string
 
-	err := filepath.Walk(dst, func(dstPath string, info os.FileInfo, err error) error {
+	// unlike Walk, WalkDir skips an excluded directory before trying to read it
+	err := filepath.WalkDir(dst, func(dstPath string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -289,14 +291,14 @@ func (l *Local) removeExtraDstFiles(ctx context.Context, src, dst string, excl [
 		}
 
 		// excluded paths are not synced, so they are kept on the destination like the remote sync does
-		if isExcluded(relPath, info.IsDir(), excl) {
-			if info.IsDir() {
+		if isExcluded(relPath, entry.IsDir(), excl) {
+			if entry.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		// a directory holding an excluded path is kept; its other content is still checked
-		if info.IsDir() && isExcludedSubPath(relPath, excl) {
+		if entry.IsDir() && isExcludedSubPath(relPath, excl) {
 			return nil
 		}
 
