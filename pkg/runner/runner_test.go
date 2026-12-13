@@ -1013,6 +1013,15 @@ func TestProcess_RunEnvReferences(t *testing.T) {
 			cmds: `{script: "printenv B >> OUT", env: {A: "$P", B: $C, C: "${A:-x}", P: "$P"}}`},
 		{name: "self with a variable in its name", want: "base:/opt base:/opt base:/opt base:/optt1",
 			cmds: `{script: "echo $(printenv A) $Q_{SPOT_TASK} ${Q_{T}} {Q_{T}}$T >> OUT", env: {A: "{Q_{T}}", T: t1, Q_t1: "$Q_t1:/opt"}}`},
+		{name: "alias used without a dollar sign", want: "base:/opt/a 3",
+			cmds: `{script: "echo $(printenv B) $(printenv N) >> OUT", env: {A: "$P/a", P: "$P:/opt", B: "$(printenv A)", M: "$Q_n", N: "$((M + 1))", Q_n: "$((Q_n + $Q_n))"}}`},
+		{name: "word that looks like an alias", want: "base:/opt/A/bin base:/opt/A/bin/b",
+			cmds: `{script: "echo $(printenv A) $(printenv B) >> OUT", env: {A: "$P", B: "${A:-x}/b", P: "$P:/opt/A/bin"}}`},
+		{name: "printed value that refers to itself", want: "base",
+			cmds: `{script: "printenv A >> OUT", env: {A: "$(printenv P)", P: "$P:/opt"}}`},
+		{name: "built-in under its own name", want: "t1 t1-c t1",
+			cmds: `{name: c, script: "echo $(printenv SPOT_TASK) $(printenv SPOT_COMMAND) $SPOT_TASK >> OUT", ` +
+				`env: {SPOT_TASK: "{SPOT_TASK}", SPOT_COMMAND: "$SPOT_TASK-$SPOT_COMMAND{SPOT_ERROR}"}}`},
 		{name: "self in the command name", want: "tool-base:/opt",
 			cmds: `{name: "tool-$P", script: "printenv A >> OUT", env: {A: "{SPOT_COMMAND}", P: "$P:/opt"}}`},
 		{name: "loop through the command name", err: "refer to each other: A -> B -> A",
@@ -1086,6 +1095,7 @@ func TestProcess_RunEnvReferences(t *testing.T) {
 			t.Setenv("P", "base")
 			t.Setenv("Q", "baseq")
 			t.Setenv("Q_t1", "base")
+			t.Setenv("Q_n", "1")
 			dir := t.TempDir()
 			out, pbFile := filepath.Join(dir, "out"), filepath.Join(dir, "spot.yml")
 			body := "tasks: [{name: t1, commands: [" + strings.ReplaceAll(tt.cmds, "OUT", out) + "]}]\n"

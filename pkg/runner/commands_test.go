@@ -248,6 +248,9 @@ func Test_templaterOrder(t *testing.T) {
 
 	assert.Equal(t, "dx dY dd", tmpl.apply("$D_{B}$A $D_$B{B} $D_{B}${D_{B}}"))
 
+	tmpl.env = map[string]string{"B": "Y", "D_Y": "d", "D_Y.conf": "dotted", "D_Y-Y": "dashed"}
+	assert.Equal(t, "dotted d.log d. dashed d- $D_Yz.conf", tmpl.apply("$D_{B}.conf $D_{B}.log $D_$B. $D_{B}-$B $D_{B}- $D_{B}z.conf"))
+
 	tmpl.env = map[string]string{"N30": "end"}
 	for i := range 30 {
 		tmpl.env[fmt.Sprintf("N%d", i)] = fmt.Sprintf("${N%d}", i+1)

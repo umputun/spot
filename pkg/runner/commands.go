@@ -920,8 +920,8 @@ type templater struct {
 var predefinedVars = []string{"SPOT_REMOTE_HOST", "SPOT_REMOTE_NAME", "SPOT_COMMAND", "SPOT_REMOTE_USER", "SPOT_TASK",
 	"SPOT_REMOTE_ADDR", "SPOT_REMOTE_PORT", "SPOT_ERROR"}
 
-// shellNameRe matches a variable as the shell reads it, such as $NAME or ${NAME:-default}
-var shellNameRe = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
+// shellNameRe matches a name the shell can read as a variable, such as $NAME, ${NAME:-default} or NAME in $((NAME + 1))
+var shellNameRe = regexp.MustCompile(`(\$\{?)?([A-Za-z_][A-Za-z0-9_]*)`)
 
 // fillMode defines how variables are filled in
 type fillMode struct {
@@ -955,7 +955,11 @@ func (tm *templater) exports() (res []string) {
 		vals[name] = strconv.Quote(tm.env[name])
 		switch {
 		case tm.configured(name):
-			vals[name] = tm.fill(vals[name], fillMode{exported: true}, name) // inserted text keeps its own quotes, as in a script
+			parent := name
+			if slices.Contains(predefinedVars, name) {
+				parent = "" // SPOT_TASK="{SPOT_TASK}" has the built-in in it, not itself
+			}
+			vals[name] = tm.fill(vals[name], fillMode{exported: true}, parent) // inserted text keeps its own quotes, as in a script
 		case strings.Contains(vals[name], "${"):
 			tm.fishErr = fmt.Sprintf("fish can't read ${ in the value of %s", name)
 		}
@@ -968,26 +972,36 @@ func (tm *templater) exports() (res []string) {
 
 // exportOrder returns the names from vals, the values ready for the shell, sorted. a name waits for the ones its value
 // has in it if they refer to themselves, as these are left to the shell, or if they are sorted ahead, such as DB1 in
-// ${DB1:-default}. names that wait for each other go sorted.
+// ${DB1:-default}.
 func (tm *templater) exportOrder(vals map[string]string) (res []string) {
 	names := slices.Collect(maps.Keys(vals))
 	slices.SortFunc(names, func(a, b string) int { return strings.Compare(a+"=", b+"=") }) // DB="${DB1:-x}" goes after DB1
 
-	waits := make(map[string][]string, len(names))
+	selfRef := func(name string) bool { return slices.Contains(tm.refs(name), name) }
+	uses, mentions := make(map[string][]string), make(map[string][]string)
 	for i, name := range names {
 		for _, m := range shellNameRe.FindAllStringSubmatch(vals[name], -1) {
-			if other := m[1]; other != name && (slices.Contains(names[:i], other) || slices.Contains(tm.refs(other), other)) {
-				waits[name] = append(waits[name], other)
+			switch other := m[2]; {
+			case other == name:
+			case m[1] != "" && selfRef(other):
+				uses[name] = append(uses[name], other)
+			case slices.Contains(names[:i], other):
+				mentions[name] = append(mentions[name], other)
 			}
 		}
 	}
 
 	for len(names) > 0 {
-		i := max(0, slices.IndexFunc(names, func(name string) bool {
-			return !slices.ContainsFunc(waits[name], func(other string) bool { return slices.Contains(names, other) })
-		}))
-		res = append(res, names[i])
-		names = slices.Delete(names, i, i+1)
+		left := func(other string) bool { return slices.Contains(names, other) }
+		next := slices.IndexFunc(names, func(name string) bool {
+			return !slices.ContainsFunc(uses[name], left) && !slices.ContainsFunc(mentions[name], left)
+		})
+		if next < 0 { // a mention can be just a word, so it gives way to a reference
+			next = slices.IndexFunc(names, func(name string) bool { return selfRef(name) && !slices.ContainsFunc(uses[name], left) })
+		}
+		next = max(0, next)
+		res = append(res, names[next])
+		names = slices.Delete(names, next, next+1)
 	}
 	return res
 }
@@ -1146,39 +1160,41 @@ func (tm *templater) split(inp string, parents []string) (res []part) {
 
 // composed returns the reference at the start of inp if its name has other variables in it, such as
 // {DIR_{SPOT_REMOTE_NAME}}, and is one of names. refs are the references inside inp by position.
-func (tm *templater) composed(inp string, refs []part, names, parents []string) part {
+func (tm *templater) composed(inp string, refs []part, names, parents []string) (res part) {
 	braces, end := strings.HasPrefix(strings.TrimPrefix(inp, "$"), "{"), 1
 	if strings.HasPrefix(inp, "${") {
 		end = 2
 	}
 	var name strings.Builder
 	found := false
-	for end < len(inp) {
-		if refs[end].name != "" {
-			if !braces && slices.Contains(names, name.String()) {
-				break // $DIR_{A}{B} is DIR_{A} followed by B
+	for ; ; end++ {
+		rest := inp[end:]
+		if found && (braces && strings.HasPrefix(rest, "}") || !braces && !tm.startsWithNameChar(rest)) &&
+			slices.Contains(names, name.String()) {
+			res = part{text: inp[:end], name: name.String()} // a longer one can follow, as a name can have dots
+			if braces {
+				res.text += "}"
 			}
-			for _, p := range tm.expand(refs[end].text, fillMode{}, parents) {
+		}
+		if rest == "" {
+			return res
+		}
+		ref := refs[end]
+		switch {
+		case ref.name != "" && res.text == inp[:end]:
+			return res // $DIR_{A}{B} is DIR_{A} followed by B
+		case ref.name != "":
+			for _, p := range tm.expand(ref.text, fillMode{}, parents) {
 				name.WriteString(p.text)
 			}
 			found = true
-			end += len(refs[end].text)
-			continue
+			end += len(ref.text) - 1
+		case tm.startsWithNameChar(rest) || rest[0] == '.' || rest[0] == '-':
+			name.WriteByte(rest[0])
+		default:
+			return res
 		}
-		if !tm.startsWithNameChar(inp[end:]) && (!braces || inp[end] != '.' && inp[end] != '-') {
-			break
-		}
-		name.WriteByte(inp[end])
-		end++
 	}
-	if braces {
-		found = found && strings.HasPrefix(inp[end:], "}")
-		end++
-	}
-	if !found || !slices.Contains(names, name.String()) {
-		return part{}
-	}
-	return part{text: inp[:end], name: name.String()}
 }
 
 func (tm *templater) startsWithNameChar(s string) bool {
