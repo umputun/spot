@@ -708,6 +708,11 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 		}
 		if ec.cmd.Options.Sudo {
 			operationCmd = fmt.Sprintf("printf '%s%%s\\n' '%s' | sudo tee -a %s > /dev/null", sep, shellquote.Single(appendLine), file)
+			if ec.sudoPassword() != "" {
+				// stdin of tee is the text, so sudo takes the password in a call of its own and tee uses the cached
+				// credentials. ";" keeps tee running where it needs no password and the given one is wrong
+				operationCmd = ec.wrapWithSudo("-v") + "; " + operationCmd
+			}
 		} else {
 			operationCmd = fmt.Sprintf("printf '%s%%s\\n' '%s' | tee -a %s > /dev/null", sep, shellquote.Single(appendLine), file)
 		}
@@ -1012,19 +1017,21 @@ func (ec *execCmd) wrapWithSudo(cmd string) string {
 	if !ec.cmd.Options.Sudo {
 		return cmd
 	}
-
-	if ec.cmd.Options.SudoPassword != "" && ec.cmd.Secrets != nil {
-		password, ok := ec.cmd.Secrets[ec.cmd.Options.SudoPassword]
-		if ok && password != "" {
-			// use printf to pipe password to sudo -S
-			// note: password will be briefly visible in process list on remote host
-			return fmt.Sprintf("printf '%%s\\n' '%s' | sudo -S %s", shellquote.Single(password), cmd)
-		}
-		if !ok {
-			log.Printf("[WARN] sudo_password refers to missing secret key: %s", ec.cmd.Options.SudoPassword)
-		}
+	if password := ec.sudoPassword(); password != "" {
+		// note: password will be briefly visible in process list on remote host
+		return fmt.Sprintf("printf '%%s\\n' '%s' | sudo -S %s", shellquote.Single(password), cmd)
 	}
-
 	// fallback to passwordless sudo
 	return fmt.Sprintf("sudo %s", cmd)
+}
+
+func (ec *execCmd) sudoPassword() string {
+	if ec.cmd.Options.SudoPassword == "" || ec.cmd.Secrets == nil {
+		return ""
+	}
+	password, ok := ec.cmd.Secrets[ec.cmd.Options.SudoPassword]
+	if !ok {
+		log.Printf("[WARN] sudo_password refers to missing secret key: %s", ec.cmd.Options.SudoPassword)
+	}
+	return password
 }

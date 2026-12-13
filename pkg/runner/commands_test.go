@@ -1609,6 +1609,33 @@ func Test_execLine(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"existing-key", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 testkey@example.com"}, out)
 	})
+
+	t.Run("line command append with sudo and a password", func(t *testing.T) {
+		const password = `pa'ss\`
+		testFile := "/srv/test_line_append_password"
+		_, err := sess.Run(ctx, fmt.Sprintf("printf 'first' | sudo tee %s > /dev/null && sudo chmod 600 %s", testFile, testFile), nil)
+		require.NoError(t, err)
+		_, err = sess.Run(ctx, fmt.Sprintf("printf '%%s\\n' 'test:%s' | sudo chpasswd && sudo sed -i 's/NOPASSWD: //' /etc/sudoers",
+			shellquote.Single(password)), nil)
+		require.NoError(t, err)
+		_, err = sess.Run(ctx, "sudo -n true", nil)
+		require.Error(t, err, "sudo should ask for a password")
+
+		options := config.CmdOptions{Sudo: true, SudoPassword: "PW", Secrets: []string{"PW"}}
+		secrets := map[string]string{"PW": password}
+		lines := []string{`it's "quoted" $HOME \n`, "-n"}
+		for _, line := range lines {
+			ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Name: "append", Options: options, Secrets: secrets,
+				Line: config.LineInternal{File: testFile, Match: "^nomatch$", Append: line}}}
+			_, err = ec.Line(ctx)
+			require.NoError(t, err)
+		}
+
+		ec := execCmd{exec: sess, cmd: config.Cmd{Options: options, Secrets: secrets}}
+		out, err := sess.Run(ctx, ec.wrapWithSudo("cat "+testFile), nil)
+		require.NoError(t, err)
+		assert.Equal(t, append([]string{"first"}, lines...), out)
+	})
 }
 
 func Test_execCmd_WaitLocalMultiline(t *testing.T) {
