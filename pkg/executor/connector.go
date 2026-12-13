@@ -284,11 +284,15 @@ func (c *Connector) sshConfig(user, privateKeyPath string) (*ssh.ClientConfig, n
 			}
 			agentSigners := agent.NewClient(aconn).Signers
 			auth = append(auth, ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+				if c.timeout > 0 { // bound a stalled agent
+					_ = aconn.SetDeadline(time.Now().Add(c.timeout))
+				}
 				signers, err := agentSigners()
 				if err != nil {
 					return nil, err
 				}
-				return c.preferKey(signers), nil // reorder only, signing stays in the agent
+				_ = aconn.SetDeadline(time.Time{}) // signing may wait for a touch or an approval by the user
+				return c.preferKey(signers), nil   // reorder only, signing stays in the agent
 			}))
 			log.Printf("[DEBUG] ssh agent found at %s", os.Getenv("SSH_AUTH_SOCK"))
 			return auth, aconn, nil
