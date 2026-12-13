@@ -27,6 +27,9 @@ import (
 // setVarPrefix marks a line the script emits to hand a variable back to the runner.
 const setVarPrefix = "setvar "
 
+// sqMarker starts a variable's value that the script set in single quotes, so its "$" is literal.
+const sqMarker = "__SQ__:"
+
 // isSetVarLine reports whether a script output line carries such a variable. It is both the
 // executor's line filter and the parse loop's guard, so the two cannot drift apart.
 func isSetVarLine(line string) bool { return strings.HasPrefix(line, setVarPrefix) }
@@ -176,7 +179,7 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 
 		// for single-quoted values, add a marker prefix
 		if singleQuoted {
-			val = "__SQ__:" + val
+			val = sqMarker + val
 		}
 		resp.vars[key] = val
 
@@ -657,7 +660,7 @@ func (ec *execCmd) Line(ctx context.Context) (resp execCmdResp, err error) {
 	// match and file are regex and path, where "\$" is the right spelling
 	literalEnv := make(map[string]string, len(ec.cmd.Environment))
 	for k, v := range ec.cmd.Environment {
-		literalEnv[k] = strings.TrimPrefix(v, "__SQ__:")
+		literalEnv[k] = strings.TrimPrefix(v, sqMarker)
 	}
 	literalTmpl := tmpl
 	literalTmpl.env = literalEnv
@@ -965,11 +968,8 @@ func (tm *templater) apply(inp string) string {
 	}
 
 	for k, v := range tm.env {
-		actualValue := v
-		// check if this value was originally single-quoted
-		if strings.HasPrefix(v, "__SQ__:") {
-			// remove the marker and escape dollar signs
-			actualValue = v[7:] // skip "__SQ__:"
+		actualValue, singleQuoted := strings.CutPrefix(v, sqMarker)
+		if singleQuoted {
 			// single quotes prevented expansion, so we need to escape $ to preserve literal values
 			actualValue = strings.ReplaceAll(actualValue, "$", "\\$")
 		}

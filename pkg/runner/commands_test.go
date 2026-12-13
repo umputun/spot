@@ -140,7 +140,7 @@ func Test_templaterApply(t *testing.T) {
 				hostAddr: "example.com",
 				command:  "echo",
 				task:     &config.Task{Name: "task1", User: "user"},
-				env:      map[string]string{"BCRYPT_PASSWORD": "__SQ__:$2a$14$G.j2F3fm9wluTougUU52sOzePOvvpujjRrCoVp5qWVZ6qRJh58ISC"},
+				env:      map[string]string{"BCRYPT_PASSWORD": sqMarker + "$2a$14$G.j2F3fm9wluTougUU52sOzePOvvpujjRrCoVp5qWVZ6qRJh58ISC"},
 			},
 			expected: "Password: \\$2a\\$14\\$G.j2F3fm9wluTougUU52sOzePOvvpujjRrCoVp5qWVZ6qRJh58ISC",
 		},
@@ -151,7 +151,7 @@ func Test_templaterApply(t *testing.T) {
 				hostAddr: "example.com",
 				command:  "echo",
 				task:     &config.Task{Name: "task1", User: "user"},
-				env:      map[string]string{"NORMAL": "normal value", "QUOTED": "__SQ__:$special$value"},
+				env:      map[string]string{"NORMAL": "normal value", "QUOTED": sqMarker + "$special$value"},
 			},
 			expected: "normal value and \\$special\\$value",
 		},
@@ -1207,7 +1207,7 @@ func Test_execLine(t *testing.T) {
 		defer sess.Run(ctx, fmt.Sprintf("rm -f %s", testFile), nil)
 
 		// a script's export HASH='$2a$14$abc' reaches the command env with the single-quote marker
-		env := map[string]string{"HASH": "__SQ__:$2a$14$abc"}
+		env := map[string]string{"HASH": sqMarker + "$2a$14$abc"}
 		replace := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Name: "replace", Environment: env,
 			Line: config.LineInternal{File: testFile, Match: "^admin:", Replace: "admin:$HASH"}}}
 		_, err = replace.Line(ctx)
@@ -1925,7 +1925,7 @@ func Test_execCmd_ScriptAcceptsDeclaredVarsOnly(t *testing.T) {
 			vars: map[string]string{"FOO": "bar"}, registered: map[string]string{}},
 		{name: "single-quoted export", cmd: config.Cmd{Script: "export FOO='a$b'"},
 			out:  []string{"setvar FOO:SQ=a$b", "setvar BAD:SQ=x"},
-			vars: map[string]string{"FOO": "__SQ__:a$b"}, registered: map[string]string{}},
+			vars: map[string]string{"FOO": sqMarker + "a$b"}, registered: map[string]string{}},
 		{name: "own line printed last wins over a spoofed one", cmd: config.Cmd{Script: "export FOO=bar\ncat /tmp/app.log"},
 			out:  []string{"setvar FOO=spoofed", "setvar FOO=bar"},
 			vars: map[string]string{"FOO": "bar"}, registered: map[string]string{}},
