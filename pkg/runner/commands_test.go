@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -895,6 +897,47 @@ func Test_execCmd(t *testing.T) {
 		assert.Equal(t, " {script: /bin/sh -c 'echo condition true'}", resp.details)
 	})
 
+	t.Run("single-line command reaches the shell unchanged", func(t *testing.T) {
+		for _, tt := range singleLineCases {
+			for _, sudo := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s, sudo %v", tt.name, sudo), func(t *testing.T) {
+					ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Name: "test", Environment: tt.env,
+						Script: tt.script + " > /tmp/single-line.out", Secrets: tt.secrets,
+						Options: config.CmdOptions{Sudo: sudo, Secrets: slices.Collect(maps.Keys(tt.secrets))}}}
+					_, err := ec.Script(ctx)
+					require.NoError(t, err)
+					out, err := sess.Run(ctx, "cat /tmp/single-line.out; sudo rm -f /tmp/single-line.out", nil)
+					require.NoError(t, err)
+					assert.Equal(t, []string{tt.want}, out)
+				})
+			}
+		}
+	})
+
+	t.Run("wait and condition with quotes", func(t *testing.T) {
+		for _, sudo := range []bool{false, true} {
+			check := `test "$(echo x y | awk '{print $2}')" = y && test 'a  b' = "a  b"`
+			ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Name: "test", Condition: check,
+				Script: "echo ran", Options: config.CmdOptions{Sudo: sudo}}}
+			resp, err := ec.Script(ctx)
+			require.NoError(t, err)
+			assert.NotContains(t, resp.details, "skip")
+
+			ec.cmd = config.Cmd{Name: "test", Options: config.CmdOptions{Sudo: sudo},
+				Wait: config.WaitInternal{Command: check, Timeout: time.Second, CheckDuration: 50 * time.Millisecond}}
+			_, err = ec.Wait(ctx)
+			require.NoError(t, err)
+		}
+	})
+
+	t.Run("echo with sudo keeps an apostrophe", func(t *testing.T) {
+		ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Name: "test", Echo: "it's a  b",
+			Options: config.CmdOptions{Sudo: true}}}
+		resp, err := ec.Echo(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, " {echo: it's a  b}", resp.details)
+	})
+
 	t.Run("condition true, sudo only", func(t *testing.T) {
 		// check without sudo condition on root-only file
 		ec := execCmd{exec: sess, tsk: &config.Task{Name: "test"}, cmd: config.Cmd{Condition: "cat /etc/shadow",
@@ -1681,6 +1724,109 @@ func Test_execLine(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, append([]string{"first"}, lines...), out)
 	})
+}
+
+var singleLineCases = []struct {
+	name, script, want string
+	env, secrets       map[string]string
+}{
+	{name: "spaces in single quotes", script: `echo 'a  b'`, want: "a  b"},
+	{name: "apostrophe in double quotes", script: `echo "it's"`, want: "it's"},
+	{name: "variable in single quotes", script: `echo '$HOME'`, want: "$HOME"},
+	{name: "awk program", script: `echo x y | awk '{print $2}'`, want: "y"},
+	{name: "backslashes", script: `printf '%s\n' 'a\b'`, want: `a\b`},
+	{name: "hash in single quotes", script: `echo 'a # b'`, want: "a # b"},
+	{name: "quoted first and last", script: `'echo' 'x'`, want: "x"},
+	{name: "env with an apostrophe", script: `echo "$V"`, env: map[string]string{"V": "o'k"}, want: "o'k"},
+	{name: "env with a comment and an export", script: `echo "$V"`, env: map[string]string{"V": "a # export b"}, want: "a # export b"},
+	{name: "env value kept literal", script: `echo "$V"`, env: map[string]string{"V": sqMarker + "a'$b"}, want: "a'$b"},
+	{name: "secret with quotes", script: `printenv S`, secrets: map[string]string{"S": `pa's$word"q`}, want: `pa's$word"q`},
+	{name: "secret with a backtick and a backslash", script: `printenv S`, secrets: map[string]string{"S": "Xk9$Lm2#q\"x`id`\\"},
+		want: "Xk9$Lm2#q\"x`id`\\"},
+	{name: "secret with template text", script: `printenv S`, env: map[string]string{"V": "v"},
+		secrets: map[string]string{"S": "$SPOT_TASK {SPOT_REMOTE_HOST} ${V} $V"}, want: "$SPOT_TASK {SPOT_REMOTE_HOST} ${V} $V"},
+}
+
+func Test_execCmd_SingleLineLocal(t *testing.T) {
+	for _, shell := range []string{"sh", "bash", "dash", "zsh", "fish"} {
+		t.Run(shell, func(t *testing.T) {
+			path, err := exec.LookPath(shell)
+			if err != nil {
+				t.Skipf("%s is not installed", shell)
+			}
+			t.Setenv("SHELL", path)
+			for _, tt := range singleLineCases {
+				for _, local := range []bool{false, true} {
+					t.Run(fmt.Sprintf("%s, local %v", tt.name, local), func(t *testing.T) {
+						outFile := filepath.Join(t.TempDir(), "out")
+						ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"},
+							cmd: config.Cmd{Name: "test", Script: tt.script + " > " + outFile, Environment: tt.env, Secrets: tt.secrets,
+								Options: config.CmdOptions{Local: local, Secrets: slices.Collect(maps.Keys(tt.secrets))}}}
+						_, err := ec.Script(t.Context())
+						require.NoError(t, err)
+						out, err := os.ReadFile(outFile)
+						require.NoError(t, err)
+						assert.Equal(t, tt.want+"\n", string(out))
+					})
+				}
+			}
+		})
+	}
+}
+
+func Test_execCmd_EmptyCondition(t *testing.T) {
+	for _, cond := range []string{" ", "!", "! ", "$CHECK", "!{CHECK}", "${CHECK} {CHECK} # note",
+		"$CHECK\n{CHECK}", "! $CHECK\n{CHECK}", "#!/bin/sh\n$CHECK\n"} {
+		t.Run(cond, func(t *testing.T) {
+			outFile := filepath.Join(t.TempDir(), "out")
+			ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"},
+				cmd: config.Cmd{Name: "test", Script: "touch " + outFile, Condition: cond, Environment: map[string]string{"CHECK": ""}}}
+			_, err := ec.Script(t.Context())
+			require.ErrorContains(t, err, "empty command")
+			assert.NoFileExists(t, outFile)
+		})
+	}
+
+	t.Run("one empty line of two", func(t *testing.T) {
+		outFile := filepath.Join(t.TempDir(), "out")
+		ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"},
+			cmd: config.Cmd{Name: "test", Script: "touch " + outFile, Condition: "$CHECK\ntrue", Environment: map[string]string{"CHECK": ""}}}
+		_, err := ec.Script(t.Context())
+		require.NoError(t, err)
+		assert.FileExists(t, outFile)
+	})
+}
+
+func Test_execCmd_prepScriptRemovesPartialFile(t *testing.T) {
+	const limitEnv = "SPOT_TEST_FILE_LIMIT"
+	if os.Getenv(limitEnv) != "" {
+		ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "test"}}
+		_, _, _, err := ec.prepScript(t.Context(), "", strings.NewReader(strings.Repeat("echo test\n", 500000)))
+		require.ErrorContains(t, err, "can't copy script to temporary file")
+		return
+	}
+
+	dir := t.TempDir()
+	child := exec.Command("/bin/sh", "-c", `ulimit -f 2048; exec "$0" -test.run '^Test_execCmd_prepScriptRemovesPartialFile$'`, os.Args[0])
+	child.Env = append(os.Environ(), limitEnv+"=1", "TMPDIR="+dir)
+	out, err := child.CombinedOutput()
+	require.NoError(t, err, string(out))
+	files, err := filepath.Glob(filepath.Join(dir, "spot-script*"))
+	require.NoError(t, err)
+	assert.Empty(t, files)
+}
+
+func Test_execCmd_ScriptFileKeepsSecretText(t *testing.T) {
+	outFile := filepath.Join(t.TempDir(), "out")
+	ec := execCmd{exec: executor.NewLocal(executor.MakeLogs(false, false, nil)), tsk: &config.Task{Name: "tsk"},
+		cmd: config.Cmd{Name: "test", Script: "printenv S > " + outFile + "\necho {SPOT_TASK} $V >> " + outFile,
+			Environment: map[string]string{"V": "v"}, Secrets: map[string]string{"S": "{SPOT_TASK} ${V}"},
+			Options: config.CmdOptions{Secrets: []string{"S"}}}}
+	_, err := ec.Script(t.Context())
+	require.NoError(t, err)
+	out, err := os.ReadFile(outFile)
+	require.NoError(t, err)
+	assert.Equal(t, "{SPOT_TASK} ${V}\ntsk v\n", string(out))
 }
 
 func Test_execCmd_WaitLocalMultiline(t *testing.T) {

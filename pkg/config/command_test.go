@@ -239,7 +239,7 @@ echo 'Goodbye, World!'`,
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			script, reader := tc.cmd.GetScript()
+			script, reader := tc.cmd.GetScript(asIs)
 			assert.Equal(t, tc.expectedScript, script)
 			if reader != nil {
 				contents, err := io.ReadAll(reader)
@@ -253,6 +253,8 @@ echo 'Goodbye, World!'`,
 	}
 }
 
+func asIs(s string) string { return s }
+
 func TestCmd_getScriptCommand(t *testing.T) {
 	c, err := New("testdata/f1.yml", nil, nil)
 	require.NoError(t, err)
@@ -262,43 +264,64 @@ func TestCmd_getScriptCommand(t *testing.T) {
 	t.Run("script", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[3]
 		assert.Equal(t, "git", cmd.Name, "name")
-		res := cmd.scriptCommand(cmd.Script)
-		assert.Equal(t, `/bin/sh -c 'git clone https://example.com/remark42.git /srv || true; cd /srv; git pull'`, res)
+		res, rdr := cmd.GetScript(asIs)
+		assert.Empty(t, res)
+		script, err := io.ReadAll(rdr)
+		require.NoError(t, err)
+		assert.Equal(t, `#!/bin/sh
+set -e
+git clone https://example.com/remark42.git /srv || true # clone if doesn't exists, but don't fail if exists
+cd /srv
+git pull
+
+`, string(script))
 	})
 
 	t.Run("no-script", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[1]
 		assert.Equal(t, "copy configuration", cmd.Name)
-		res := cmd.scriptCommand(cmd.Script)
+		res := cmd.scriptCommand(cmd.Script, asIs)
 		assert.Empty(t, res)
 	})
 
 	t.Run("script with env", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[4]
 		assert.Equal(t, "docker", cmd.Name)
-		res := cmd.scriptCommand(cmd.Script)
-		assert.Equal(t, `/bin/sh -c 'export BAR="qux"; export FOO="bar"; docker pull umputun/remark42:latest; docker stop remark42 || true; docker rm remark42 || true; docker run -d --name remark42 -p 8080:8080 umputun/remark42:latest'`, res)
+		res, rdr := cmd.GetScript(asIs)
+		assert.Empty(t, res)
+		script, err := io.ReadAll(rdr)
+		require.NoError(t, err)
+		assert.Equal(t, `#!/bin/sh
+set -e
+export BAR="qux"
+export FOO="bar"
+docker pull umputun/remark42:latest
+docker stop remark42 || true
+docker rm remark42 || true
+docker run -d --name remark42 -p 8080:8080 umputun/remark42:latest
+
+`, string(script))
 	})
 }
 
 func TestCmd_scriptCommandExportsSecrets(t *testing.T) {
 	t.Run("child process sees the secret", func(t *testing.T) {
 		cmd := &Cmd{Secrets: map[string]string{"SPOT_SEC": "val1"}, Options: CmdOptions{Secrets: []string{"SPOT_SEC"}}}
-		out, err := exec.Command("/bin/sh", "-c", cmd.scriptCommand("printenv SPOT_SEC")).Output()
+		out, err := exec.Command("/bin/sh", "-c", cmd.scriptCommand("printenv SPOT_SEC", asIs)).Output()
 		require.NoError(t, err)
 		assert.Equal(t, "val1\n", string(out))
 	})
 
 	t.Run("key that is not a shell name is not exported", func(t *testing.T) {
 		cmd := &Cmd{Secrets: map[string]string{"deploy/sudo-password": "pw"}, Options: CmdOptions{Secrets: []string{"deploy/sudo-password"}}}
-		res := cmd.scriptCommand("echo ran")
+		res := cmd.scriptCommand("echo ran", asIs)
 		assert.Equal(t, `/bin/sh -c 'echo ran'`, res)
 	})
 
 	t.Run("script file skips a key that is not a shell name", func(t *testing.T) {
 		cmd := &Cmd{Secrets: map[string]string{"deploy/sudo-password": "pw", "SPOT_SEC": "val1"},
 			Options: CmdOptions{Secrets: []string{"deploy/sudo-password", "SPOT_SEC"}}}
-		script, err := io.ReadAll(cmd.scriptFile("echo line 1\nprintenv SPOT_SEC", nil))
+		script, err := io.ReadAll(cmd.scriptFile("echo line 1\nprintenv SPOT_SEC", nil, asIs))
 		require.NoError(t, err)
 		assert.NotContains(t, string(script), "deploy/sudo-password")
 		out, err := exec.Command("/bin/sh", "-c", string(script)).Output()
@@ -309,11 +332,11 @@ func TestCmd_scriptCommandExportsSecrets(t *testing.T) {
 	t.Run("key with an equals sign is not exported", func(t *testing.T) {
 		cmd := &Cmd{Environment: map[string]string{"TOKEN": "expected"}, Secrets: map[string]string{"TOKEN=prod": "secret"},
 			Options: CmdOptions{Secrets: []string{"TOKEN=prod"}}}
-		out, err := exec.Command("/bin/sh", "-c", cmd.scriptCommand("printenv TOKEN")).Output()
+		out, err := exec.Command("/bin/sh", "-c", cmd.scriptCommand("printenv TOKEN", asIs)).Output()
 		require.NoError(t, err)
 		assert.Equal(t, "expected\n", string(out))
 
-		script, err := io.ReadAll(cmd.scriptFile("echo line 1\nprintenv TOKEN", nil))
+		script, err := io.ReadAll(cmd.scriptFile("echo line 1\nprintenv TOKEN", nil, asIs))
 		require.NoError(t, err)
 		out, err = exec.Command("/bin/sh", "-c", string(script)).Output()
 		require.NoError(t, err)
@@ -342,22 +365,14 @@ func TestCmd_secretsReachShellUnchanged(t *testing.T) {
 	cmd := &Cmd{Secrets: map[string]string{"DB_PASS": secret}, Options: CmdOptions{Secrets: []string{"DB_PASS"}}}
 
 	t.Run("single line", func(t *testing.T) {
-		script := cmd.scriptCommand(`printf %s "$DB_PASS"`)
+		script := cmd.scriptCommand(`printf %s "$DB_PASS"`, asIs)
 		out, err := exec.Command("/bin/sh", "-c", script).Output()
 		require.NoError(t, err)
 		assert.Equal(t, secret, string(out))
 	})
 
-	t.Run("single line without the sh -c wrapper, as the local executor runs it", func(t *testing.T) {
-		script := cmd.scriptCommand(`printf %s "$DB_PASS"`)
-		inner := strings.TrimSuffix(strings.TrimPrefix(script, "/bin/sh -c '"), "'")
-		out, err := exec.Command("/bin/sh", "-c", inner).Output()
-		require.NoError(t, err)
-		assert.Equal(t, secret, string(out))
-	})
-
 	t.Run("script file", func(t *testing.T) {
-		script, err := io.ReadAll(cmd.scriptFile("printf %s \"$DB_PASS\"\necho", nil))
+		script, err := io.ReadAll(cmd.scriptFile("printf %s \"$DB_PASS\"\necho", nil, asIs))
 		require.NoError(t, err)
 		out, err := exec.Command("/bin/sh", "-c", string(script)).Output()
 		require.NoError(t, err)
@@ -370,12 +385,43 @@ func TestCmd_secretsReachShellUnchanged(t *testing.T) {
 			t.Skip("fish is not installed")
 		}
 		fishCmd := &Cmd{LocalShell: fish, Secrets: cmd.Secrets, Options: CmdOptions{Local: true, Secrets: []string{"DB_PASS"}}}
-		script := fishCmd.scriptCommand(`printf %s "$DB_PASS"`)
-		inner := strings.TrimSuffix(strings.TrimPrefix(script, fish+" -c '"), "'")
-		out, err := exec.Command(fish, "-c", inner).Output()
+		script := fishCmd.scriptCommand(`printf %s "$DB_PASS"`, asIs)
+		out, err := exec.Command(fish, "-c", script).Output()
 		require.NoError(t, err)
 		assert.Equal(t, secret, string(out))
 	})
+}
+
+func TestCmd_renderSkipsSecrets(t *testing.T) {
+	cmd := &Cmd{Script: "echo {T} # {T}", Wait: WaitInternal{Command: "echo {T}"}, Condition: "! echo {T}",
+		Environment: map[string]string{"E": "{T}"}, Secrets: map[string]string{"S": "{T}"}, Options: CmdOptions{Secrets: []string{"S"}}}
+	render := func(s string) string { return strings.ReplaceAll(s, "{T}", "it's # export X=1") }
+	want := `/bin/sh -c 'export E="it'\''s # export X=1"; export S="{T}"; echo it'\''s # export X=1'`
+
+	command, rdr := cmd.GetScript(render)
+	assert.Nil(t, rdr)
+	assert.Equal(t, want, command)
+
+	command, rdr = cmd.GetWait(render)
+	assert.Nil(t, rdr)
+	assert.Equal(t, want, command)
+
+	command, rdr, inverted := cmd.GetCondition(render)
+	assert.Nil(t, rdr)
+	assert.Equal(t, want, command)
+	assert.True(t, inverted)
+
+	script, err := io.ReadAll(cmd.scriptFile("export A_{T}=1\necho {T}", []string{"R_{T}"}, render))
+	require.NoError(t, err)
+	assert.Equal(t, `#!/bin/sh
+set -e
+export E="it's # export X=1"
+export S="{T}"
+export A_it's # export X=1=1
+echo it's # export X=1
+echo setvar A_it's # export X=1=${A_it's # export X=1}
+echo setvar R_it's # export X=1=${R_it's # export X=1}
+`, string(script))
 }
 
 func TestCmd_scriptCommandComments(t *testing.T) {
@@ -387,16 +433,69 @@ func TestCmd_scriptCommandComments(t *testing.T) {
 		{"trailing comment stripped", "echo hi # a greeting", `/bin/sh -c 'echo hi'`},
 		{"param expansion preserved", "echo ${VAR#prefix}", `/bin/sh -c 'echo ${VAR#prefix}'`},
 		{"double-quoted hash kept in token", `git commit -m "fix #1"`, `/bin/sh -c 'git commit -m "fix #1"'`},
-		{"single-quoted hash kept in assembled string", `echo 'a # b'`, `/bin/sh -c 'echo 'a # b''`},
+		{"single-quoted hash kept in assembled string", `echo 'a # b'`, `/bin/sh -c 'echo '\''a # b'\'''`},
 		{"mid-token hash preserved", "printf a#b", `/bin/sh -c 'printf a#b'`},
-		{"multiline comment does not swallow next", "echo a # c\necho b", `/bin/sh -c 'echo a; echo b'`},
+		{"one character", "w", `/bin/sh -c 'w'`},
+		{"one character with a comment", " w # who", `/bin/sh -c 'w'`},
 	}
 	cmd := &Cmd{}
 	for _, tc := range tbl {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expect, cmd.scriptCommand(tc.script))
+			assert.Equal(t, tc.expect, cmd.scriptCommand(tc.script, asIs))
 		})
 	}
+}
+
+func TestCmd_stripTrailingComment(t *testing.T) {
+	tbl := []struct{ in, want string }{
+		{`printf %s "build \"candidate #42\""`, `printf %s "build \"candidate #42\""`},
+		{`echo 'don'\''t close #12'`, `echo 'don'\''t close #12'`},
+		{`echo a\ #42`, `echo a\ #42`},
+		{`echo \" # c "`, `echo \" `},
+		{`echo a\\ # c`, `echo a\\ `},
+		{`echo "a\\" # c`, `echo "a\\" `},
+		{`echo 'a\' # c`, `echo 'a\' `},
+		{`echo a	# c`, `echo a	`},
+		{`echo "a # b" 'c # d' e#f # g`, `echo "a # b" 'c # d' e#f `},
+		{`echo a\`, `echo a\`},
+		{`printf "%s\n" "$(printf "build \"candidate #42\"")" # c`, `printf "%s\n" "$(printf "build \"candidate #42\"")" `},
+		{`V="$(printf %s "fix #5 done")"; echo "$V" # c`, `V="$(printf %s "fix #5 done")"; echo "$V" `},
+		{"echo \"`echo \"a # b\"`\" # c", "echo \"`echo \"a # b\"`\" "},
+		{`L="a #b"; echo ${L% #*} # c`, `L="a #b"; echo ${L% #*} `},
+		{`echo "${L:-"a # b"}" # c`, `echo "${L:-"a # b"}" `},
+		{`echo "${L:-don't}" # c`, `echo "${L:-don't}" `},
+		{`echo "${L:-${M:-don't (x #y}}" # c`, `echo "${L:-${M:-don't (x #y}}" `},
+		{`echo ${L:-(x} # c`, `echo ${L:-(x} `},
+		{`echo ${L:-'} #x'} # c`, `echo ${L:-'} #x'} `},
+		{`echo $'don\'t close #5' # c`, `echo $'don\'t close #5' `},
+		{`echo "cost $'5" # c`, `echo "cost $'5" `},
+		{`echo $(( (1 + 2) * 3 )) # c`, `echo $(( (1 + 2) * 3 )) `},
+		{`(echo "a # b") # c`, `(echo "a # b") `},
+		{`echo hi # on ${HOST} "$(x`, `echo hi `},
+		{`echo "$(echo a # b`, `echo "$(echo a # b`},
+		{`echo 'a # b`, `echo 'a # b`},
+		{`# c`, `# c`},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.in, func(t *testing.T) {
+			assert.Equal(t, tt.want, (&Cmd{}).stripTrailingComment(tt.in))
+		})
+	}
+}
+
+func TestCmd_commentIsNotRendered(t *testing.T) {
+	cmd := &Cmd{Script: `echo ${A} "$(echo "b # c")" # on {HOSTS}`}
+	script, _ := cmd.GetScript(func(s string) string { return strings.ReplaceAll(s, "{HOSTS}", "h1\necho unexpected") })
+	assert.Equal(t, `/bin/sh -c 'echo ${A} "$(echo "b # c")"'`, script)
+}
+
+func TestCmd_oneCharacterCommand(t *testing.T) {
+	cmd := &Cmd{Script: "w", Wait: WaitInternal{Command: "w"}, Condition: "!w"}
+	script, _ := cmd.GetScript(asIs)
+	wait, _ := cmd.GetWait(asIs)
+	cond, _, inverted := cmd.GetCondition(asIs)
+	assert.Equal(t, []string{"/bin/sh -c 'w'", "/bin/sh -c 'w'", "/bin/sh -c 'w'"}, []string{script, wait, cond})
+	assert.True(t, inverted)
 }
 
 func TestCmd_getScriptCommandCustomShell(t *testing.T) {
@@ -408,22 +507,43 @@ func TestCmd_getScriptCommandCustomShell(t *testing.T) {
 	t.Run("script", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[3]
 		assert.Equal(t, "git", cmd.Name, "name")
-		res := cmd.scriptCommand(cmd.Script)
-		assert.Equal(t, `/bin/bash -c 'git clone https://example.com/remark42.git /srv || true; cd /srv; git pull'`, res)
+		res, rdr := cmd.GetScript(asIs)
+		assert.Empty(t, res)
+		script, err := io.ReadAll(rdr)
+		require.NoError(t, err)
+		assert.Equal(t, `#!/bin/bash
+set -e
+git clone https://example.com/remark42.git /srv || true # clone if doesn't exists, but don't fail if exists
+cd /srv
+git pull
+
+`, string(script))
 	})
 
 	t.Run("no-script", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[1]
 		assert.Equal(t, "copy configuration", cmd.Name)
-		res := cmd.scriptCommand(cmd.Script)
+		res := cmd.scriptCommand(cmd.Script, asIs)
 		assert.Empty(t, res)
 	})
 
 	t.Run("script with env", func(t *testing.T) {
 		cmd := c.Tasks[0].Commands[4]
 		assert.Equal(t, "docker", cmd.Name)
-		res := cmd.scriptCommand(cmd.Script)
-		assert.Equal(t, `/bin/bash -c 'export BAR="qux"; export FOO="bar"; docker pull umputun/remark42:latest; docker stop remark42 || true; docker rm remark42 || true; docker run -d --name remark42 -p 8080:8080 umputun/remark42:latest'`, res)
+		res, rdr := cmd.GetScript(asIs)
+		assert.Empty(t, res)
+		script, err := io.ReadAll(rdr)
+		require.NoError(t, err)
+		assert.Equal(t, `#!/bin/bash
+set -e
+export BAR="qux"
+export FOO="bar"
+docker pull umputun/remark42:latest
+docker stop remark42 || true
+docker rm remark42 || true
+docker run -d --name remark42 -p 8080:8080 umputun/remark42:latest
+
+`, string(script))
 	})
 }
 
@@ -544,7 +664,7 @@ func TestCmd_getScriptFile(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			reader := tt.cmd.scriptFile(tt.cmd.Script, tt.cmd.Register)
+			reader := tt.cmd.scriptFile(tt.cmd.Script, tt.cmd.Register, asIs)
 			scriptContentBytes, err := io.ReadAll(reader)
 			require.NoError(t, err)
 			scriptContent := string(scriptContentBytes)
@@ -1001,7 +1121,7 @@ echo 'Goodbye, World!'
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd, reader := tc.cmd.GetWait()
+			cmd, reader := tc.cmd.GetWait(asIs)
 			assert.Equal(t, tc.expectedCmd, cmd)
 
 			if tc.expectedReader != nil {
@@ -1067,7 +1187,7 @@ echo 'Goodbye, World!'
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			cmd, reader, invert := tc.cmd.GetCondition()
+			cmd, reader, invert := tc.cmd.GetCondition(asIs)
 			assert.Equal(t, tc.expectedCmd, cmd)
 			assert.Equal(t, tc.expectedInvert, invert)
 

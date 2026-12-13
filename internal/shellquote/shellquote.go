@@ -12,5 +12,30 @@ var (
 // outside the quotes, as fish treats \\ and \' as escapes even inside them.
 func Single(s string) string { return single.Replace(s) }
 
+// Unquote reads back s written as '<text>' with the text escaped by Single. It reports false for anything else.
+func Unquote(s string) (string, bool) {
+	rest, opened := strings.CutPrefix(s, "'")
+	rest, closed := strings.CutSuffix(rest, "'")
+	if !opened || !closed {
+		return "", false
+	}
+	var res strings.Builder
+	for {
+		before, after, found := strings.Cut(rest, "'")
+		if strings.Contains(before, `\`) { // an escaped backslash is always outside the quotes
+			return "", false
+		}
+		res.WriteString(before)
+		if !found {
+			return res.String(), true
+		}
+		if len(after) < 3 || (after[:3] != `\''` && after[:3] != `\\'`) {
+			return "", false
+		}
+		res.WriteByte(after[1])
+		rest = after[3:]
+	}
+}
+
 // SedReplacement escapes s for use as the literal replacement of a single-quoted sed 's|...|...|' command.
 func SedReplacement(s string) string { return Single(sed.Replace(s)) }

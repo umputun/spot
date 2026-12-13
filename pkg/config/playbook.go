@@ -596,25 +596,46 @@ func (p *PlayBook) AllSecretValues() []string {
 		// sh, bash and dash join the lines with spaces in an unquoted "echo setvar NAME=${NAME}"
 		joined := strings.Join(strings.FieldsFunc(secret, func(r rune) bool { return strings.ContainsRune(" \t\n", r) }), " ")
 
-		// commands carry secrets escaped: in double quotes by getSecrets, in single quotes as a sudo password or a
-		// line command text. the --dbg "run ssh command %q" line in pkg/executor/remote.go quotes the command again
-		forms := make([]string, 0, 12)
+		// commands carry secrets escaped: in double quotes by getSecrets, or by genEnv when a script exports one, and
+		// a single-line command has those in single quotes. a sudo password and a line command text are in single
+		// quotes only. the --dbg "run ssh command %q" line in pkg/executor/remote.go quotes the command again
+		forms := make([]string, 0, 22)
 		for _, v := range []string{secret, joined, strings.TrimSpace(joined)} { // a captured variable is trimmed
-			forms = append(forms, v, secretQuoter.Replace(v), shellquote.Single(v), shellquote.SedReplacement(v))
+			forms = append(forms, shellquote.SedReplacement(v))
+			for _, f := range []string{v, secretQuoter.Replace(v), p.quoteInner(v)} {
+				forms = append(forms, f, shellquote.Single(f))
+			}
 		}
+		forms = append(forms, p.echoJoined(secret))
 		for _, form := range forms {
 			stripped := strings.TrimRight(form, "\n") // what "$(...)" leaves of it
 			if stripped == "" {
 				continue
 			}
 			for _, f := range []string{form, stripped} {
-				quoted := strconv.Quote(f)
-				res = append(res, f, quoted[1:len(quoted)-1])
+				res = append(res, f, p.quoteInner(f))
 			}
 		}
 	}
 	slices.Sort(res)
 	return slices.Compact(res)
+}
+
+// echoJoined returns the lines of s the way the echo command reports its output
+func (p *PlayBook) echoJoined(s string) string {
+	var lines []string
+	for line := range strings.SplitSeq(s, "\n") {
+		if line = strings.TrimSuffix(line, "\r"); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "; ")
+}
+
+// quoteInner returns s as %q prints it, without the outer quotes
+func (p *PlayBook) quoteInner(s string) string {
+	quoted := strconv.Quote(s)
+	return quoted[1 : len(quoted)-1]
 }
 
 // Secret returns the value of the key from the secrets provider. It is read on demand, once per playbook,
