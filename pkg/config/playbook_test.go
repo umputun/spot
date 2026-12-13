@@ -1250,6 +1250,10 @@ func TestPlayBook_AllSecretValuesEscapedForms(t *testing.T) {
 		{name: "multiline value in the quoted debug line", secret: "line1\nline2", printed: `line1\nline2`},
 		{name: "tab in the quoted debug line", secret: "a\tb", printed: `a\tb`},
 		{name: "final newline dropped by the shell", secret: "line1\nline2\n", printed: "line1\nline2"},
+		{name: "lines joined by an unquoted echo", secret: "line1\n\tline2\n", printed: "line1 line2"},
+		{name: "joined lines keep a carriage return", secret: "line1\r\nline2\r\n", printed: "line1\r line2\r"},
+		{name: "joined lines captured as a variable", secret: "line1\r\nline2\r\n", printed: "line1\r line2"},
+		{name: "joined lines in double quotes", secret: "a$b\nline2", printed: `a\$b line2`},
 		{name: "final newline kept", secret: "line1\nline2\n", printed: "line1\nline2\n"},
 	}
 	for _, tt := range tbl {

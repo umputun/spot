@@ -592,10 +592,16 @@ func (p *PlayBook) TargetHosts(name string) ([]Destination, error) {
 // It is used to mask Secrets in logs. Escaped forms of the values are included too, for masking.
 func (p *PlayBook) AllSecretValues() []string {
 	res := make([]string, 0, len(p.secrets))
-	for _, v := range p.secrets {
+	for _, secret := range p.secrets {
+		// sh, bash and dash join the lines with spaces in an unquoted "echo setvar NAME=${NAME}"
+		joined := strings.Join(strings.FieldsFunc(secret, func(r rune) bool { return strings.ContainsRune(" \t\n", r) }), " ")
+
 		// commands carry secrets escaped: in double quotes by getSecrets, in single quotes as a sudo password or a
 		// line command text. the --dbg "run ssh command %q" line in pkg/executor/remote.go quotes the command again
-		forms := []string{v, secretQuoter.Replace(v), shellquote.Single(v), shellquote.SedReplacement(v)}
+		forms := make([]string, 0, 12)
+		for _, v := range []string{secret, joined, strings.TrimSpace(joined)} { // a captured variable is trimmed
+			forms = append(forms, v, secretQuoter.Replace(v), shellquote.Single(v), shellquote.SedReplacement(v))
+		}
 		for _, form := range forms {
 			stripped := strings.TrimRight(form, "\n") // what "$(...)" leaves of it
 			if stripped == "" {
