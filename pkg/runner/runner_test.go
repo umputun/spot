@@ -1359,7 +1359,6 @@ func TestProcess_RunOnExitWithCond(t *testing.T) {
 			cmds: `{script: "echo ran >> OUT", cond: "! test -f OUT", env: {A: x$B, B: y$A}, ` + onExit + `}`},
 		{name: "env loop with cond false at the end", err: "env values refer to each other",
 			cmds: `{script: "echo ran >> OUT", cond: "test -f OUT", env: {A: x$B, B: y$A}, ` + onExit + `}`},
-		// these types don't support cond and always run, only their on_exit checks it, at the end of the task
 		{name: "copy with cond true at the end", want: "next\ncleanup",
 			cmds: files + `{copy: {src: OUT.src, dst: OUT.dst}, cond: "test -f OUT", ` + onExit + `}` + next},
 		{name: "copy with cond false at the end", want: "next",

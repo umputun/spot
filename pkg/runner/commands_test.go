@@ -2489,21 +2489,21 @@ func Test_execSecretsFile(t *testing.T) {
 
 	t.Run("on_exit", func(t *testing.T) {
 		tbl := []struct {
-			name           string
-			verified, cond bool // cond is the result of the first check, the next ones get the opposite
-			err            string
-			calls          []string
+			name                string
+			verified, firstCond bool
+			err                 string
+			calls               []string
 		}{
-			{name: "condition passed", verified: true, cond: true, calls: []string{"cond", "exit"}},
-			{name: "condition failed", verified: true, cond: false, calls: []string{"cond"}},
-			{name: "host not verified with condition true at the end", cond: true, err: "requires --known-hosts", calls: []string{"cond", "exit"}},
-			{name: "host not verified with condition false at the end", cond: false, err: "requires --known-hosts", calls: []string{"cond"}},
+			{name: "condition passed", verified: true, firstCond: true, calls: []string{"cond", "exit"}},
+			{name: "condition failed", verified: true, firstCond: false, calls: []string{"cond"}},
+			{name: "host not verified with condition true at the end", firstCond: true, err: "requires --known-hosts", calls: []string{"cond", "exit"}},
+			{name: "host not verified with condition false at the end", firstCond: false, err: "requires --known-hosts", calls: []string{"cond"}},
 		}
 		for _, tt := range tbl {
 			t.Run(tt.name, func(t *testing.T) {
 				d, ec := prep(config.Cmd{Condition: "check it", OnExit: "clean up"})
 				d.writer.HostVerifiedFunc = func() bool { return tt.verified }
-				cond, calls := tt.cond, []string{}
+				cond, calls := tt.firstCond, []string{}
 				d.run.RunFunc = func(_ context.Context, c string, _ *executor.RunOpts) ([]string, error) {
 					if strings.Contains(c, "clean up") {
 						calls = append(calls, "exit")
