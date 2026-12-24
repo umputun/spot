@@ -64,6 +64,7 @@ type execCmd struct {
 	secret    func(key string) (string, error)
 	writer    privateWriter // nil without a connection
 	filledBy  *templater    // filled in the variables of the script already, nil if nothing did
+	passed    *bool         // the result of the condition, nil if it was not checked
 }
 
 type execCmdResp struct {
@@ -785,10 +786,11 @@ func (ec *execCmd) missingFinalNewline(ctx context.Context, file string) (bool, 
 	return len(out) > 0 && strings.TrimSpace(out[0]) == "1", nil
 }
 
-func (ec *execCmd) checkCondition(ctx context.Context) (bool, error) {
+func (ec *execCmd) checkCondition(ctx context.Context) (passed bool, _ error) {
 	if ec.cmd.Condition == "" {
 		return true, nil // no condition, always allow
 	}
+	defer func() { ec.passed = &passed }()
 
 	tmpl := ec.templater()
 	single, multiRdr, inverted := ec.cmd.GetCondition(tmpl.exports(), tmpl.applyScript)

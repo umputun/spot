@@ -676,6 +676,8 @@ currently conditions can be used with `script`, `echo`, `line` and `secrets_file
 
 Each command may have `on_exit` parameter defined. It allows executing a command on the remote host after the task with all commands is completed. The command is called regardless of the task's exit code.
 
+For a command type that supports `cond`, `on_exit` follows the check made before the command: if the command ran, `on_exit` runs, even if `cond` is false by then, and if `cond` skipped the command, `on_exit` is skipped too.
+
 This is useful in several scenarios:
 
 - a temporary script copied to the remote host and executed and should be removed after execution with `on_exit: "rm -fv /tmp/script.sh"`

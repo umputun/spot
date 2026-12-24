@@ -321,8 +321,14 @@ func (p *Process) scriptPreview(script string) string {
 func (p *Process) execCommand(ctx context.Context, ec execCmd) (resp execCmdResp, err error) {
 
 	if ec.cmd.OnExit != "" {
-		// register on-exit command if any set
+		// register on-exit command if any set, unless the condition of the command didn't pass
 		defer func() {
+			if ec.passed != nil {
+				if !*ec.passed {
+					return
+				}
+				ec.cmd.Condition = "" // the command could change what it checks, so it isn't checked again
+			}
 			// we need to defer it because it changes the command name and script
 			log.Printf("[DEBUG] defer execution on_exit script on %s for %s", ec.hostAddr, ec.cmd.Name)
 			// use the same executor as for the main command but with different script and name
