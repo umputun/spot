@@ -1335,6 +1335,76 @@ func TestProcess_RunWithOnExit(t *testing.T) {
 	})
 }
 
+func TestProcess_RunOnExitWithCond(t *testing.T) {
+	const onExit = `on_exit: "echo cleanup >> OUT"`
+	const next = `, {script: "echo next >> OUT"}`
+	const files = `{script: "touch OUT.src; mkdir OUT.dir"}, `
+	tbl := []struct{ name, cmds, want, err string }{
+		{name: "script made cond false", cmds: `{script: "echo ran >> OUT", cond: "! test -f OUT", ` + onExit + `}`, want: "ran\ncleanup"},
+		{name: "echo made cond false", cmds: `{echo: "$(echo ran >> OUT)", cond: "! test -f OUT", ` + onExit + `}`, want: "ran\ncleanup"},
+		{name: "line made cond false", want: "a\nb\ncleanup",
+			cmds: `{script: "echo a > OUT"}, {line: {file: OUT, match: b, append: b}, cond: "! grep -q b OUT", ` + onExit + `}`},
+		{name: "later command made cond false", cmds: `{script: "true", cond: "! test -f OUT", ` + onExit + `}` + next, want: "next\ncleanup"},
+		{name: "failed command made cond false", want: "ran\ncleanup", err: "can't run script",
+			cmds: `{script: "echo ran >> OUT; false", cond: "! test -f OUT", ` + onExit + `}` + next},
+		{name: "ignored error of a command that made cond false", want: "ran\nnext\ncleanup",
+			cmds: `{script: "echo ran >> OUT; false", cond: "! test -f OUT", options: {ignore_errors: true}, ` + onExit + `}` + next},
+		{name: "skipped script with cond true later", want: "next",
+			cmds: `{script: "echo ran >> OUT", cond: "test -f OUT", ` + onExit + `}` + next},
+		{name: "skipped echo with cond true later", cmds: `{echo: "hi", cond: "test -f OUT", ` + onExit + `}` + next, want: "next"},
+		{name: "skipped line with cond true later", want: "next",
+			cmds: `{line: {file: OUT, match: a, delete: true}, cond: "test -f OUT", ` + onExit + `}` + next},
+		{name: "blank cond", cmds: `{script: "echo ran >> OUT", cond: "$E", env: {E: ""}, ` + onExit + `}`, err: "empty command"},
+		{name: "env loop with cond true at the end", want: "cleanup", err: "env values refer to each other",
+			cmds: `{script: "echo ran >> OUT", cond: "! test -f OUT", env: {A: x$B, B: y$A}, ` + onExit + `}`},
+		{name: "env loop with cond false at the end", err: "env values refer to each other",
+			cmds: `{script: "echo ran >> OUT", cond: "test -f OUT", env: {A: x$B, B: y$A}, ` + onExit + `}`},
+		// these types don't support cond and always run, only their on_exit checks it, at the end of the task
+		{name: "copy with cond true at the end", want: "next\ncleanup",
+			cmds: files + `{copy: {src: OUT.src, dst: OUT.dst}, cond: "test -f OUT", ` + onExit + `}` + next},
+		{name: "copy with cond false at the end", want: "next",
+			cmds: files + `{copy: {src: OUT.src, dst: OUT.dst}, cond: "! test -f OUT", ` + onExit + `}` + next},
+		{name: "sync with cond true at the end", want: "next\ncleanup",
+			cmds: files + `{sync: {src: OUT.dir, dst: OUT.dst}, cond: "test -f OUT", ` + onExit + `}` + next},
+		{name: "sync with cond false at the end", want: "next",
+			cmds: files + `{sync: {src: OUT.dir, dst: OUT.dst}, cond: "! test -f OUT", ` + onExit + `}` + next},
+		{name: "delete with cond true at the end", want: "next\ncleanup",
+			cmds: files + `{delete: {path: OUT.src}, cond: "test -f OUT", ` + onExit + `}` + next},
+		{name: "delete with cond false at the end", want: "next",
+			cmds: files + `{delete: {path: OUT.src}, cond: "! test -f OUT", ` + onExit + `}` + next},
+		{name: "wait with cond true at the end", want: "next\ncleanup",
+			cmds: files + `{wait: {cmd: "true", timeout: 5s, interval: 10ms}, cond: "test -f OUT", ` + onExit + `}` + next},
+		{name: "wait with cond false at the end", want: "next",
+			cmds: files + `{wait: {cmd: "true", timeout: 5s, interval: 10ms}, cond: "! test -f OUT", ` + onExit + `}` + next},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			dir := t.TempDir()
+			out, pbFile := filepath.Join(dir, "out"), filepath.Join(dir, "spot.yml")
+			body := "tasks: [{name: t1, commands: [" + strings.ReplaceAll(tt.cmds, "OUT", out) + "]}]\n"
+			require.NoError(t, os.WriteFile(pbFile, []byte(body), 0o600))
+			pbook, err := config.New(pbFile, nil, nil)
+			require.NoError(t, err)
+			p := Process{Concurrency: 1, Playbook: pbook, Local: true, Logs: executor.MakeLogs(false, true, nil)}
+
+			_, err = p.Run(t.Context(), "t1", "localhost")
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+			} else {
+				require.NoError(t, err)
+			}
+			if tt.want == "" {
+				require.NoFileExists(t, out)
+				return
+			}
+			res, err := os.ReadFile(out)
+			require.NoError(t, err)
+			require.Equal(t, tt.want+"\n", string(res))
+		})
+	}
+}
+
 func TestProcess_RunTaskWithWait(t *testing.T) {
 	ctx := context.Background()
 	testingHostAndPort, teardown := startTestContainer(t)
