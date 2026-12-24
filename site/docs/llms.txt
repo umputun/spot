@@ -488,7 +488,7 @@ Execute command only if condition is met.
 
 ## Deferred Actions (on_exit)
 
-Execute cleanup after task completes (regardless of success/failure).
+Execute cleanup after task completes (regardless of success/failure). A failed `on_exit` fails the task, unless the command has `ignore_errors: true`; add `|| true` to a cleanup that may fail.
 
 ```yaml
 - name: copy and run script

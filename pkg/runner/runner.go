@@ -226,18 +226,7 @@ func (p *Process) runTaskOnHost(ctx context.Context, tsk *config.Task, hostAddr,
 	}
 
 	onExitCmds := []execCmd{}
-	defer func() {
-		// run on-exit commands if any. it is executed after all commands of the task are done or on error
-		if len(onExitCmds) > 0 {
-			log.Printf("[INFO] run %d on-exit commands for %q on %s", len(onExitCmds), tsk.Name, hostAddr)
-			for _, ec := range onExitCmds {
-				if _, err := ec.Script(ctx); err != nil {
-					report(ec.hostAddr, ec.hostName, "failed on-exit command %q (%v)", ec.cmd.Name, err)
-				}
-			}
-		}
-	}()
-
+	var taskErr error
 	for _, cmd := range activeTask.Commands {
 		if !p.shouldRunCmd(cmd, hostName, hostAddr) {
 			continue
@@ -268,7 +257,8 @@ func (p *Process) runTaskOnHost(ctx context.Context, tsk *config.Task, hostAddr,
 		}
 		if err != nil {
 			if !cmd.Options.IgnoreErrors {
-				return resp, fmt.Errorf("failed command %q on host %s (%s): %w", cmd.Name, ec.hostAddr, ec.hostName, err)
+				taskErr = fmt.Errorf("failed command %q on host %s (%s): %w", cmd.Name, ec.hostAddr, ec.hostName, err)
+				break
 			}
 			report(ec.hostAddr, ec.hostName, "failed command %q%s (%v)", cmd.Name, exResp.details, since(stCmd))
 			continue
@@ -290,6 +280,24 @@ func (p *Process) runTaskOnHost(ctx context.Context, tsk *config.Task, hostAddr,
 
 		resp.count++
 		maps.Copy(resp.vars, exResp.vars)
+	}
+
+	// run on-exit commands if any, also when the task failed
+	if len(onExitCmds) > 0 {
+		log.Printf("[INFO] run %d on-exit commands for %q on %s", len(onExitCmds), tsk.Name, hostAddr)
+	}
+	for _, ec := range onExitCmds {
+		_, err := ec.Script(ctx)
+		if err == nil {
+			continue
+		}
+		report(ec.hostAddr, ec.hostName, "failed on-exit command %q (%v)", ec.cmd.Name, err)
+		if taskErr == nil && !ec.cmd.Options.IgnoreErrors {
+			taskErr = fmt.Errorf("failed command %q on host %s (%s): %w", ec.cmd.Name, ec.hostAddr, ec.hostName, err)
+		}
+	}
+	if taskErr != nil {
+		return resp, taskErr
 	}
 
 	if p.anyRemoteCommand(&activeTask) && !p.Local {
