@@ -1404,6 +1404,56 @@ func TestProcess_RunOnExitWithCond(t *testing.T) {
 	}
 }
 
+func TestProcess_RunOnExitFailed(t *testing.T) {
+	const next = `, {name: c2, script: "echo next >> OUT", on_exit: "echo cleanup >> OUT"}`
+	tbl := []struct {
+		name, cmds, want, err string
+		reported              []string
+	}{
+		{name: "fails the task", cmds: `{name: c1, script: "true", on_exit: "exit 3"}` + next, want: "next\ncleanup\non_error",
+			err:      `failed command "on exit for c1" on host localhost:0 (localhost): can't run script on localhost:0: exit status 3`,
+			reported: []string{"c1"}},
+		{name: "first error returned", cmds: `{name: c1, script: "true", on_exit: "exit 3"}, {name: c2, script: "true", on_exit: "exit 4"}`,
+			want: "on_error", err: "exit status 3", reported: []string{"c1", "c2"}},
+		{name: "command error kept", cmds: `{name: c1, script: "true", on_exit: "exit 3"}, {name: c2, script: "exit 4"}, {name: c3, script: "echo next >> OUT"}`,
+			want: "on_error", err: `failed command "c2" on host localhost:0 (localhost): can't run script on localhost:0: exit status 4`,
+			reported: []string{"c1"}},
+		{name: "ignored error", cmds: `{name: c1, script: "true", on_exit: "exit 3", options: {ignore_errors: true}}` + next, want: "next\ncleanup",
+			reported: []string{"c1"}},
+		{name: "error handled in on_exit", cmds: `{name: c1, script: "true", on_exit: "(exit 3) || true"}` + next, want: "next\ncleanup"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			dir := t.TempDir()
+			out, pbFile := filepath.Join(dir, "out"), filepath.Join(dir, "spot.yml")
+			body := strings.ReplaceAll(`tasks: [{name: t1, on_error: "echo on_error >> OUT", commands: [`+tt.cmds+"]}]\n", "OUT", out)
+			require.NoError(t, os.WriteFile(pbFile, []byte(body), 0o600))
+			pbook, err := config.New(pbFile, nil, nil)
+			require.NoError(t, err)
+
+			stdout := captureStdOut(t, func() {
+				p := Process{Concurrency: 1, Playbook: pbook, Local: true, Logs: executor.MakeLogs(false, true, nil)}
+				_, err = p.Run(t.Context(), "t1", "localhost")
+			})
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+				assert.NotContains(t, stdout, `completed task "t1"`)
+			} else {
+				require.NoError(t, err)
+				assert.Contains(t, stdout, `completed task "t1"`)
+			}
+			assert.Equal(t, len(tt.reported), strings.Count(stdout, "failed on-exit command"))
+			for _, name := range tt.reported {
+				assert.Contains(t, stdout, fmt.Sprintf("failed on-exit command %q", "on exit for "+name))
+			}
+			res, err := os.ReadFile(out)
+			require.NoError(t, err)
+			require.Equal(t, tt.want+"\n", string(res))
+		})
+	}
+}
+
 func TestProcess_RunTaskWithWait(t *testing.T) {
 	ctx := context.Background()
 	testingHostAndPort, teardown := startTestContainer(t)

@@ -678,6 +678,8 @@ Each command may have `on_exit` parameter defined. It allows executing a command
 
 For a command type that supports `cond`, `on_exit` follows the check made before the command: if the command ran, `on_exit` runs, even if `cond` is false by then, and if `cond` skipped the command, `on_exit` is skipped too.
 
+If `on_exit` fails, the task fails with its error, unless the command has `ignore_errors: true`. The other `on_exit` commands of the task still run. If the task failed already, its first error is kept. When only the cleanup may fail, handle it in `on_exit` itself, for example `on_exit: "umount /mnt/data || true"`.
+
 This is useful in several scenarios:
 
 - a temporary script copied to the remote host and executed and should be removed after execution with `on_exit: "rm -fv /tmp/script.sh"`
