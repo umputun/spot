@@ -563,7 +563,11 @@ func TestCmd_scriptFileShellInVariable(t *testing.T) {
 		{name: "path with an option", val: "/bin/bash -u", script: "true", want: "#!/bin/bash -u\nset -e\ntrue\n"},
 		{name: "name", val: "bash", script: "true", want: "#!/usr/bin/env bash\nset -e\ntrue\n"},
 		{name: "name with an option", val: "bash -u", script: "true", want: "#!bash -u\nset -e\ntrue\n"},
-		{name: "empty", val: "", script: "true", want: "#!\nset -e\ntrue\n"}, // env without a name succeeds and runs nothing
+		{name: "name with a version", val: "bash-5.2", script: "true", want: "#!/usr/bin/env bash-5.2\nset -e\ntrue\n"},
+		{name: "name with spaces around", val: " bash ", script: "true", want: "#!/usr/bin/env bash\nset -e\ntrue\n"},
+		{name: "no env for an empty value", val: "", script: "true", want: "#!\nset -e\ntrue\n"},
+		{name: "no env for an option without a name", val: " -u", script: "true", want: "#! -u\nset -e\ntrue\n"},
+		{name: "no env for an assignment", val: "A=B", script: "true", want: "#!A=B\nset -e\ntrue\n"},
 		{name: "filled in once", val: "/opt/{SH}/bash", script: "true", want: "#!/opt/{SH}/bash\nset -e\ntrue\n"},
 		{name: "in the script's shebang", val: "/bin/bash -e", script: "#!{SH}\ntrue", want: "#!/bin/bash -e\nset -e\ntrue\n"},
 	}

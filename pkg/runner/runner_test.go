@@ -1348,14 +1348,14 @@ var shellByNameCases = []struct{ name, cmds, want string }{
 		cmds: `{wait: {cmd: "L='a b'\nset -- $L; test $# = 2", timeout: 1s, interval: 10ms}}, {script: "echo ran > OUT"}`},
 }
 
-// runShellByName runs the commands with the shell set by key in the playbook, or by --shell if key is empty
+// runShellByName runs the commands with the shell set by key: --shell, or a field of the playbook
 func runShellByName(t *testing.T, p Process, key, shell, target, cmds string) {
 	t.Helper()
 	body, overrides := "", &config.Overrides{}
-	if key != "" {
-		body = fmt.Sprintf("%s: %s\n", key, shell)
-	} else {
+	if key == "--shell" {
 		overrides.SSHShell, p.SSHShell = shell, shell
+	} else {
+		body = fmt.Sprintf("%s: %s\n", key, shell)
 	}
 	body += fmt.Sprintf("user: test\ntasks: [{name: t1, options: {local: %v}, commands: [%s]}]\n", key == "local_shell", cmds)
 	pbFile := filepath.Join(t.TempDir(), "spot.yml")
@@ -1371,16 +1371,16 @@ func runShellByName(t *testing.T, p Process, key, shell, target, cmds string) {
 func TestProcess_RunShellByNameLocal(t *testing.T) {
 	for _, envShell := range []string{"zsh", "fish"} {
 		for _, shell := range []string{"sh", "bash"} {
-			for _, key := range []string{"local_shell", ""} { // an empty one is for --local --shell
+			for _, key := range []string{"local_shell", "--shell"} {
 				for _, tt := range shellByNameCases {
-					t.Run(fmt.Sprintf("SHELL=%s %s, --local --shell %v, %s", envShell, shell, key == "", tt.name), func(t *testing.T) {
+					t.Run(fmt.Sprintf("SHELL=%s, %s %s, %s", envShell, key, shell, tt.name), func(t *testing.T) {
 						path, err := exec.LookPath(envShell)
 						if err != nil {
 							t.Skipf("%s is not installed", envShell)
 						}
 						t.Setenv("SHELL", path)
 						out := filepath.Join(t.TempDir(), "out")
-						runShellByName(t, Process{Local: key == ""}, key, shell, "localhost", strings.ReplaceAll(tt.cmds, "OUT", out))
+						runShellByName(t, Process{Local: key == "--shell"}, key, shell, "localhost", strings.ReplaceAll(tt.cmds, "OUT", out))
 						res, err := os.ReadFile(out)
 						require.NoError(t, err)
 						require.Equal(t, tt.want, strings.Join(strings.Fields(string(res)), " "))
@@ -1410,9 +1410,9 @@ func TestProcess_RunShellByNameSSH(t *testing.T) {
 	defer remote.Close()
 
 	for _, shell := range []string{"sh", "bash"} {
-		for _, key := range []string{"ssh_shell", ""} { // an empty one is for --shell
+		for _, key := range []string{"ssh_shell", "--shell"} {
 			for _, tt := range shellByNameCases {
-				t.Run(fmt.Sprintf("%s, --shell %v, %s", shell, key == "", tt.name), func(t *testing.T) {
+				t.Run(fmt.Sprintf("%s %s, %s", key, shell, tt.name), func(t *testing.T) {
 					_, err := remote.Run(t.Context(), "rm -f /tmp/out", nil)
 					require.NoError(t, err)
 					runShellByName(t, Process{Connector: connector}, key, shell, hostAndPort, strings.ReplaceAll(tt.cmds, "OUT", "/tmp/out"))
