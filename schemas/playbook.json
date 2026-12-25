@@ -25,7 +25,7 @@
     },
     "ssh_shell": {
       "type": "string",
-      "description": "Remote shell to use for SSH commands (default: /bin/sh)"
+      "description": "Shell to use for SSH commands and for --local runs (default: /bin/sh)"
     },
     "ssh_temp": {
       "type": "string",
@@ -33,7 +33,7 @@
     },
     "local_shell": {
       "type": "string",
-      "description": "Local shell to use for local commands (default: OS shell)"
+      "description": "Shell to use for commands with the local option (default: OS shell)"
     },
     "inventory": {
       "type": "string",

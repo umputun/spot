@@ -139,7 +139,7 @@ Spot supports the following command-line options:
   When `-k`/`--key` is also given, the agent key matching it is offered first and the other agent keys follow in agent order. This helps with agents holding many keys, since the SSH server stops after `MaxAuthTries` (default 6) failed keys. The matching public key is read from `<key>.pub` if it exists, otherwise from the key file itself (this works for passphrase-protected OpenSSH keys too). PEM-encrypted keys and hardware-backed (`sk-*`) keys need the `.pub` file next to them. Only `-k` is used for this: the playbook's `ssh_key` is ignored when `--ssh-agent` is set. Note that the other agent keys are still offered after the matching one, so a host that accepts a *different* agent key can still be pushed past `MaxAuthTries` when that key sits close to the limit.
 - `--known-hosts`: Specifies a `known_hosts` file and makes Spot verify SSH host keys against it: a connection to a host that is not in the file, or that presents another key, fails. Not set by default, and then host keys are not verified. An empty or missing file path is an error, and the option is ignored with `--local`. Users can also set the environment variable `SPOT_KNOWN_HOSTS` to define the value. It is required by the [stash](#stash-secrets-provider) provider and by the [`secrets_file`](#secrets_file) command. The file has to hold the raw keys of the hosts: `@cert-authority` entries are not supported, and lines that can't be parsed are skipped. Leave out `@cert-authority` lines matching the hosts, as they can make a host with a valid key fail with a key mismatch.
 - `--forward-ssh-agent`: Enables forwarding of connections from an authentication agent. Defaults to `false`. Users can also set the environment variable `SPOT_FORWARD_SSH_AGENT` to define the value.
-- `--shell` - shell for remote ssh execution, default is `/bin/sh`. Users can also set the environment variable `SPOT_SHELL` to define the value.  
+- `--shell` - shell for remote ssh execution and for `--local` runs, default is `/bin/sh`. Commands with the `local` option use `local_shell` instead. Users can also set the environment variable `SPOT_SHELL` to define the value.  
 - `--temp` - temporary directory for remote execution, default is `/tmp`. The directory must be writable by the SSH user. For remote commands it has to be an absolute path without spaces or shell characters. Users can also set the environment variable `SPOT_TEMP` to define the value.
 - `-i`, `--inventory=`: Specifies the inventory file or URL to use for the task execution. Overrides the inventory file defined in the
   playbook file. Users can also set the environment variable `$SPOT_INVENTORY` to define the default inventory file path or url.
@@ -177,9 +177,9 @@ Spot supports the following command-line options:
 ```yaml
 user: umputun                       # default ssh user. Can be overridden by -u flag or by inventory or host definition
 ssh_key: keys/id_rsa                # ssh key
-ssh_shell: /bin/bash                # shell to use for remote ssh execution, default is /bin/sh
+ssh_shell: /bin/bash                # shell to use for remote ssh execution and for --local runs, default is /bin/sh
 ssh_temp: /tmp                      # temporary directory for remote execution, an absolute path without spaces or shell characters, default is /tmp
-local_shell: /bin/bash              # shell to use for local execution, default is os shell
+local_shell: /bin/bash              # shell to use for commands with the local option, default is os shell
 inventory: /etc/spot/inventory.yml  # default inventory file. Can be overridden by --inventory flag
 
 # list of targets, i.e. hosts, inventory files or inventory URLs
@@ -250,9 +250,9 @@ In some cases, the rich syntax of the full playbook is not needed and can feel o
 ```yaml
 user: umputun                       # default ssh user. Can be overridden by -u flag or by inventory or host definition
 ssh_key: keys/id_rsa                # ssh key
-ssh_shell: /bin/bash                # shell to use for remote ssh execution, default is /bin/sh
+ssh_shell: /bin/bash                # shell to use for remote ssh execution and for --local runs, default is /bin/sh
 ssh_temp: /tmp                      # temporary directory for remote execution, an absolute path without spaces or shell characters, default is /tmp
-local_shell: /bin/bash              # shell to use for local execution, default is os shell
+local_shell: /bin/bash              # shell to use for commands with the local option, default is os shell
 inventory: /etc/spot/inventory.yml  # default inventory file. Can be overridden by --inventory flag
 
 targets: ["devbox1", "devbox2", "h1.example.com:2222", "h2.example.com"] # list of host names from inventory and direct host ips

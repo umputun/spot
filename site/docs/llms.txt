@@ -45,7 +45,7 @@ sudo apk add spot_v<VERSION>_linux_amd64.apk
     --ssh-agent          Use SSH agent; with -k, the matching agent key is offered first (env: $SPOT_SSH_AGENT)
     --forward-ssh-agent  Forward SSH agent to remote (env: $SPOT_FORWARD_SSH_AGENT)
     --known-hosts=FILE   Verify SSH host keys against a known_hosts file (default: not verified, env: $SPOT_KNOWN_HOSTS)
-    --shell=PATH         Remote shell (default: /bin/sh, env: $SPOT_SHELL)
+    --shell=PATH         Shell for remote and --local runs (default: /bin/sh, env: $SPOT_SHELL)
     --temp=DIR           Remote temp directory (default: /tmp, env: $SPOT_TEMP)
 -i, --inventory=FILE     Inventory file or URL (env: $SPOT_INVENTORY)
 -u, --user=USER          SSH user override
@@ -70,9 +70,9 @@ sudo apk add spot_v<VERSION>_linux_amd64.apk
 # Global settings
 user: deploy                        # default SSH user
 ssh_key: ~/.ssh/id_rsa             # SSH private key path
-ssh_shell: /bin/bash               # remote shell (default: /bin/sh)
+ssh_shell: /bin/bash               # shell for remote and --local runs (default: /bin/sh)
 ssh_temp: /tmp                     # remote temp directory
-local_shell: /bin/bash             # local shell for local commands
+local_shell: /bin/bash             # shell for commands with the local option
 inventory: /etc/spot/inventory.yml  # default inventory file
 
 # Named targets
