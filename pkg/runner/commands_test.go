@@ -1901,6 +1901,10 @@ func Test_execCmd_checkFishLocalSh(t *testing.T) {
 		cmd: config.Cmd{Name: "test", Script: "true", Condition: "! test {P} = x", LocalShell: "sh",
 			Environment: map[string]string{"P": "$P:/opt"}, Options: config.CmdOptions{Local: true}}}
 	_, err := ec.Script(t.Context())
+	require.NoError(t, err, "sh reads ${P}")
+
+	ec.cmd.LocalShell = ""
+	_, err = ec.Script(t.Context())
 	require.ErrorContains(t, err, "fish can't read ${P}")
 
 	ec.cmd.LocalShell, ec.cmd.Condition = "/bin/sh", ""

@@ -833,9 +833,6 @@ func (ec *execCmd) prepScript(ctx context.Context, tmpl *templater, s string, r 
 	teardown func() error, err error) {
 	if s != "" {
 		shell, _, _ := strings.Cut(s, " -c '")
-		if _, local := ec.exec.(*executor.Local); local && shell == "sh" && !ec.cmd.Options.Sudo {
-			shell = os.Getenv("SHELL") // local.Run drops a bare sh and runs the body in $SHELL
-		}
 		return s, "", nil, ec.checkFish(tmpl, shell)
 	}
 

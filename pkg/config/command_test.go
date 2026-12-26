@@ -557,6 +557,31 @@ docker run -d --name remark42 -p 8080:8080 umputun/remark42:latest
 	})
 }
 
+func TestCmd_scriptFileShellInVariable(t *testing.T) {
+	tbl := []struct{ name, val, script, want string }{
+		{name: "path", val: "/bin/bash", script: "true", want: "#!/bin/bash\nset -e\ntrue\n"},
+		{name: "path with an option", val: "/bin/bash -u", script: "true", want: "#!/bin/bash -u\nset -e\ntrue\n"},
+		{name: "name", val: "bash", script: "true", want: "#!/usr/bin/env bash\nset -e\ntrue\n"},
+		{name: "name with an option", val: "bash -u", script: "true", want: "#!bash -u\nset -e\ntrue\n"},
+		{name: "name with a version", val: "bash-5.2", script: "true", want: "#!/usr/bin/env bash-5.2\nset -e\ntrue\n"},
+		{name: "name with spaces around", val: " bash ", script: "true", want: "#!/usr/bin/env bash\nset -e\ntrue\n"},
+		{name: "no env for an empty value", val: "", script: "true", want: "#!\nset -e\ntrue\n"},
+		{name: "no env for an option without a name", val: " -u", script: "true", want: "#! -u\nset -e\ntrue\n"},
+		{name: "no env for an assignment", val: "A=B", script: "true", want: "#!A=B\nset -e\ntrue\n"},
+		{name: "filled in once", val: "/opt/{SH}/bash", script: "true", want: "#!/opt/{SH}/bash\nset -e\ntrue\n"},
+		{name: "in the script's shebang", val: "/bin/bash -e", script: "#!{SH}\ntrue", want: "#!/bin/bash -e\nset -e\ntrue\n"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			cmd := &Cmd{SSHShell: "{SH}"}
+			render := func(s string) string { return strings.ReplaceAll(s, "{SH}", tt.val) }
+			script, err := io.ReadAll(cmd.scriptFile(tt.script, nil, nil, render))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, string(script))
+		})
+	}
+}
+
 func TestCmd_getScriptFile(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -601,6 +626,22 @@ func TestCmd_getScriptFile(t *testing.T) {
 				SSHShell: "/bin/zsh",
 			},
 			expected: "#!/bin/zsh\nset -e\necho 'Hello, World!'\n",
+		},
+		{
+			name: "with a shell name",
+			cmd: &Cmd{
+				Script:   "echo 'Hello, World!'",
+				SSHShell: "zsh",
+			},
+			expected: "#!/usr/bin/env zsh\nset -e\necho 'Hello, World!'\n",
+		},
+		{
+			name: "with a shell name and an option",
+			cmd: &Cmd{
+				Script:   "echo 'Hello, World!'",
+				SSHShell: "zsh -f",
+			},
+			expected: "#!zsh -f\nset -e\necho 'Hello, World!'\n",
 		},
 		{
 			name: "with one environment variable",

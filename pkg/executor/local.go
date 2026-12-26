@@ -30,18 +30,15 @@ func NewLocal(logs Logs) *Local {
 
 // Run executes command on local hostAddr, inside the shell
 func (l *Local) Run(ctx context.Context, cmd string, opts *RunOpts) (out []string, err error) {
-	shell := func() string {
-		if strings.HasPrefix(cmd, "sh -c") {
-			return "sh" // command has sh -c prefix, so use sh
-		}
-		envShell := os.Getenv("SHELL")
-		if envShell == "" {
-			return "/bin/sh" // default to /bin/sh
-		}
-		return envShell // use SHELL env var
+	shell := os.Getenv("SHELL")
+	if shell == "" {
+		shell = "/bin/sh" // default to /bin/sh
+	}
+	if strings.HasPrefix(cmd, "sh -c") {
+		shell = "sh" // command has sh -c prefix, so use sh
 	}
 
-	if rest, found := strings.CutPrefix(cmd, shell()+" -c "); found {
+	if rest, found := strings.CutPrefix(cmd, shell+" -c "); found {
 		// strip sh -c 'command' to just command to avoid double shell
 		body, quoted := shellquote.Unquote(rest)
 		if !quoted {
@@ -49,7 +46,7 @@ func (l *Local) Run(ctx context.Context, cmd string, opts *RunOpts) (out []strin
 		}
 		cmd = body
 	}
-	command := exec.CommandContext(ctx, shell(), "-c", cmd) // nolint
+	command := exec.CommandContext(ctx, shell, "-c", cmd) // nolint
 
 	outLog := l.logs.Out.WithHost("localhost", "")
 	errLog := l.logs.Err.WithHost("localhost", "")

@@ -50,6 +50,26 @@ func TestRun(t *testing.T) {
 		assert.Equal(t, []string{"hello  world"}, out)
 	})
 
+	t.Run("shell of the command", func(t *testing.T) {
+		tbl := []struct{ name, env, cmd, want string }{
+			{name: "sh with another SHELL", env: "/bin/bash", cmd: `sh -c 'echo $0'`, want: "sh"},
+			{name: "sh with no SHELL", env: "", cmd: `sh -c 'echo $0'`, want: "sh"},
+			{name: "same as SHELL", env: "/bin/bash", cmd: `/bin/bash -c 'echo $0'`, want: "/bin/bash"},
+			{name: "body starts with sh -c", env: "/bin/bash", cmd: `/bin/bash -c 'sh -c true; echo $0'`, want: "/bin/bash"},
+			{name: "full path, not SHELL", env: "/bin/bash", cmd: `/bin/sh -c 'echo $0'`, want: "/bin/sh"},
+			{name: "no shell in the command", env: "/bin/bash", cmd: `echo $0`, want: "/bin/bash"},
+			{name: "no shell in the command, no SHELL", env: "", cmd: `echo $0`, want: "/bin/sh"},
+		}
+		for _, tt := range tbl {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Setenv("SHELL", tt.env)
+				out, e := l.Run(ctx, tt.cmd, nil)
+				require.NoError(t, e)
+				assert.Equal(t, []string{tt.want}, out)
+			})
+		}
+	})
+
 	t.Run("single line out fail", func(t *testing.T) {
 		_, e := l.Run(ctx, "nonexistent-command", nil)
 		require.Error(t, e)

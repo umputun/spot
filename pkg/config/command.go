@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +18,10 @@ import (
 
 	"github.com/umputun/spot/internal/shellquote"
 )
+
+// bareShellRe matches a shell given by name. env must not get only an option or NAME=value: with -u it
+// skips the script without an error, with A=B it starts the script again without end
+var bareShellRe = regexp.MustCompile(`^\w[\w.+-]*$`)
 
 // Cmd defines a single command. Yaml parsing is custom, because we want to allow "copy" to accept both single and multiple values
 type Cmd struct {
@@ -290,11 +295,15 @@ func (cmd *Cmd) scriptParts(inp string, register, env []string, render func(stri
 	// a custom shebang is honored only on the first line, so it goes ahead of the exports
 	customShebang := cmd.hasShebang(inp)
 	if customShebang {
-		head.WriteString(lines[0] + "\n")
+		head.WriteString(render(lines[0]) + "\n")
 		lines = lines[1:]
 	}
 	if !customShebang {
-		head.WriteString("#!" + cmd.shell() + "\n")
+		shell := render(cmd.shell())
+		if name := strings.TrimSpace(shell); bareShellRe.MatchString(name) {
+			shell = "/usr/bin/env " + name // a hashbang needs a path, not a bare name
+		}
+		head.WriteString("#!" + shell + "\n")
 		head.WriteString("set -e\n")
 	}
 
@@ -336,7 +345,7 @@ func (cmd *Cmd) scriptParts(inp string, register, env []string, render func(stri
 		}
 	}
 
-	return render(head.String()) + envs.String(), render(buf.String())
+	return head.String() + envs.String(), render(buf.String())
 }
 
 type exportInfo struct {
