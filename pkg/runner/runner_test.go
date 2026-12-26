@@ -1348,7 +1348,6 @@ var shellByNameCases = []struct{ name, cmds, want string }{
 		cmds: `{wait: {cmd: "L='a b'\nset -- $L; test $# = 2", timeout: 1s, interval: 10ms}}, {script: "echo ran > OUT"}`},
 }
 
-// runShellByName runs the commands with the shell set by key: --shell, or a field of the playbook
 func runShellByName(t *testing.T, p Process, key, shell, target, cmds string) {
 	t.Helper()
 	body, overrides := "", &config.Overrides{}
