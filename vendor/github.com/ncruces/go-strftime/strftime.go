@@ -3,6 +3,7 @@ package strftime
 import (
 	"bytes"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -64,14 +65,15 @@ func AppendFormat(dst []byte, fmt string, t time.Time) []byte {
 		case 'S':
 			dst = appendInt2(dst, t.Second(), flag)
 			return nil
-		case 'L':
-			dst = append(dst, t.Format(".000")[1:]...)
-			return nil
-		case 'f':
-			dst = append(dst, t.Format(".000000")[1:]...)
-			return nil
-		case 'N':
-			dst = append(dst, t.Format(".000000000")[1:]...)
+		case 'L', 'f', 'N':
+			ns := t.Nanosecond()
+			dst = appendInt3(dst, ns/1_000_000)
+			if spec != 'L' {
+				dst = appendInt3(dst, ns/1_000%1_000)
+			}
+			if spec == 'N' {
+				dst = appendInt3(dst, ns%1_000)
+			}
 			return nil
 		case 'y':
 			dst = t.AppendFormat(dst, "06")
@@ -209,6 +211,12 @@ func layout(fmt string, parsing bool) (string, error) {
 
 	parser.format = func(spec, flag byte) error {
 		if layout := goLayout(spec, flag, parsing); layout != "" {
+			if parsing && mergesUnderscore(dst, layout) {
+				layout = goLayout(spec, flag, false)
+			}
+			if mergesUnderscore(dst, layout) {
+				return formatError{message: "cannot follow '_'"}
+			}
 			dst = append(dst, layout...)
 			return nil
 		}
@@ -311,6 +319,22 @@ func century(t time.Time) int {
 	return c
 }
 
+// mergesUnderscore reports whether Go would read
+// the '_' ending dst and the start of layout
+// as a single _2 or __2 element.
+func mergesUnderscore(dst []byte, layout string) bool {
+	if !bytes.HasSuffix(dst, []byte("_")) {
+		return false
+	}
+	if strings.HasPrefix(layout, "_2") {
+		return true
+	}
+	if !strings.HasPrefix(layout, "2") {
+		return false
+	}
+	return bytes.HasSuffix(dst, []byte("__")) || !strings.HasPrefix(layout, "2006")
+}
+
 func appendWeekNumber(dst []byte, t time.Time, flag byte, sunday bool) []byte {
 	offset := int(t.Weekday())
 	if sunday {
@@ -343,6 +367,11 @@ func appendInt2(dst []byte, i int, flag byte) []byte {
 		dst = append(dst, flag)
 	}
 	return appendInt1(dst, i)
+}
+
+func appendInt3(dst []byte, i int) []byte {
+	dst = appendInt1(dst, i/100)
+	return appendInt2(dst, i%100, 0)
 }
 
 const smallsString = "" +

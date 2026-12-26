@@ -31,10 +31,11 @@ import (
 // is time.RFC3339 but can be set in the field's tag.
 //
 // Arrays and slices of string, boolean, numeric, time.Duration and time.Time
-// fields have the value interpreted as a comma separated list of values. The
-// individual values are trimmed of whitespace and empty values are ignored. A
-// default value can be provided as a semicolon separated list in the field's
-// tag.
+// fields have the value interpreted as a semicolon separated list of values.
+// The individual values are trimmed of whitespace and empty values are
+// ignored. A default value can be provided as a semicolon separated list in
+// the field's tag. Elements of an array beyond the number of values are set to
+// their zero value and more values than the length of the array are an error.
 //
 // Struct fields are decoded recursively using the field name plus "." as
 // prefix. The prefix (without dot) can be overridden in the field's tag.
@@ -70,11 +71,11 @@ import (
 //	Field time.Time `properties:"date,layout=2006-01-02"`
 //
 //	// Field is assigned the non-empty and whitespace trimmed
-//	// values of key 'Field' split by commas.
+//	// values of key 'Field' split by semicolons.
 //	Field []string
 //
 //	// Field is assigned the non-empty and whitespace trimmed
-//	// values of key 'Field' split by commas and has a default
+//	// values of key 'Field' split by semicolons and has a default
 //	// value ["a", "b", "c"] if the key does not exist.
 //	Field []string `properties:",default=a;b;c"`
 //
@@ -93,7 +94,7 @@ import (
 //	Field map[string]string `properties:"myName"`
 func (p *Properties) Decode(x interface{}) error {
 	t, v := reflect.TypeOf(x), reflect.ValueOf(x)
-	if t.Kind() != reflect.Ptr || v.Elem().Type().Kind() != reflect.Struct {
+	if t == nil || t.Kind() != reflect.Ptr || v.IsNil() || v.Elem().Kind() != reflect.Struct {
 		return fmt.Errorf("not a pointer to struct: %s", t)
 	}
 	if err := dec(p, "", nil, nil, v); err != nil {
@@ -137,14 +138,16 @@ func dec(p *Properties, key string, def *string, opts map[string]string, v refle
 		case isString(t):
 			v, err = s, nil
 
+		// parse numbers with the size of the field so that values which
+		// do not fit return an error instead of being truncated.
 		case isFloat(t):
-			v, err = strconv.ParseFloat(s, 64)
+			v, err = strconv.ParseFloat(s, t.Bits())
 
 		case isInt(t):
-			v, err = strconv.ParseInt(s, 10, 64)
+			v, err = strconv.ParseInt(s, 10, t.Bits())
 
 		case isUint(t):
-			v, err = strconv.ParseUint(s, 10, 64)
+			v, err = strconv.ParseUint(s, 10, t.Bits())
 
 		default:
 			return reflect.Zero(t), fmt.Errorf("unsupported type %s", t)
@@ -204,19 +207,27 @@ func dec(p *Properties, key string, def *string, opts map[string]string, v refle
 		}
 		return nil
 
-	case isArray(t):
+	case isArrayOrSlice(t):
 		val, err := value()
 		if err != nil {
 			return err
 		}
 		vals := split(val, ";")
-		a := reflect.MakeSlice(t, 0, len(vals))
-		for _, s := range vals {
+		var a reflect.Value
+		if t.Kind() == reflect.Array {
+			if len(vals) > t.Len() {
+				return fmt.Errorf("too many values for key %s: got %d, want at most %d", key, len(vals), t.Len())
+			}
+			a = reflect.New(t).Elem()
+		} else {
+			a = reflect.MakeSlice(t, len(vals), len(vals))
+		}
+		for i, s := range vals {
 			val, err := conv(s, t.Elem())
 			if err != nil {
 				return err
 			}
-			a = reflect.Append(a, val)
+			a.Index(i).Set(val)
 		}
 		v.Set(a)
 
@@ -270,7 +281,9 @@ func parseTag(tag string) (key string, opts map[string]string) {
 	return key, opts
 }
 
-func isArray(t reflect.Type) bool    { return t.Kind() == reflect.Array || t.Kind() == reflect.Slice }
+func isArrayOrSlice(t reflect.Type) bool {
+	return t.Kind() == reflect.Array || t.Kind() == reflect.Slice
+}
 func isBool(t reflect.Type) bool     { return t.Kind() == reflect.Bool }
 func isDuration(t reflect.Type) bool { return t == reflect.TypeOf(time.Second) }
 func isMap(t reflect.Type) bool      { return t.Kind() == reflect.Map }
