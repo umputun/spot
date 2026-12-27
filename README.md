@@ -875,9 +875,9 @@ tasks:
           echo "Environment-specific var: ${CONFIG_production}"
 ```
 
-This allows creating dynamic variable names that adapt to the current host, environment, or other context-specific values.
+This allows creating dynamic variable names that adapt to the current host, environment, or other context-specific values. A name built this way has to start with a letter or `_` and have only letters, digits, `_`, `.` and `-` in it. The command fails otherwise.
 
-**Security Note**: The value of an exported or registered variable is text printed by a host, and the next commands can run on another host or locally. The environment of these commands has it as plain text, nothing in it is run. But Spot also replaces `$VAR`, `${VAR}` and `{VAR}` in the text of a command and in `env` values, before the shell reads them. With `echo "version $VAR"`, a host that prints `$(some command)` gets it run wherever this `echo` runs. If a host may be under someone else's control, read its values from the environment instead: `echo "version $(printenv VAR)"`.
+**Security Note**: The value of an exported or registered variable is text printed by a host, and the next commands can run on another host or locally. A `script`, `cond` or `wait` has it in the environment as plain text, nothing in it is run. But Spot also replaces `$VAR`, `${VAR}` and `{VAR}` in the text of a command and in `env` values, before the shell reads them. With `echo "version $VAR"`, a host that prints `$(some command)` gets it run wherever this `echo` runs. If a host may be under someone else's control, leave its values out of the text of other commands. A `script`, `cond` or `wait` can read them from the environment: `script: echo "version $(printenv VAR)"`. The other command types, such as `echo`, `line` and `copy`, run without these variables in the environment, so this doesn't work there or in `env` values.
 
 ### Setting environment variables
 

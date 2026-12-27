@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -1078,6 +1080,8 @@ func TestProcess_RunEnvReferences(t *testing.T) {
 			`{script: "printenv F >> OUT", env: {F: "$(printf %s '$G')", G: $H}}`, want: `{"id":"a"}`},
 		{name: "captured in single quotes environment", cmds: `{script: "export H='p$X $(id)'"}, {script: "printenv H >> OUT"}, ` +
 			`{script: "true", register: [H]}, {script: "printenv H >> OUT"}`, want: "p$X $(id)\np$X $(id)"},
+		{name: "captured zero byte", cmds: `{script: "printf 'setvar V=a\\0b\\n'; exit; V=", register: [V]}, ` +
+			`{script: "printenv V >> OUT", cond: "true"}`, want: "ab"},
 		{name: "captured tab and dollar", cmds: `{script: "export H='a\tb'\nexport D=\"p\\\\\\$x\""}, ` +
 			`{script: "printenv F >> OUT; printenv G >> OUT", env: {F: "x$H", G: "u:$D@h"}}`, want: "xa\tb\nu:p$x@h"},
 		{name: "captured text list delete", cmds: capture + `{script: "touch OUT.v-n 'OUT.v-{NAME}'"}, {delete: [{path: "OUT.$CAP"}], env: {NAME: n}}, ` +
@@ -1173,31 +1177,78 @@ func TestProcess_RunCapturedTextIsNotExpanded(t *testing.T) {
 }
 
 func TestProcess_RunCapturedNameSetAgain(t *testing.T) {
-	const script = "  - {name: t1, commands: [{script: \"V=$(cat SRC)\", register: [V]}, {script: SECOND}]}\n"
-	tbl := []struct{ name, second, want string }{
-		{name: "register", second: `"V=new", register: [V]`, want: "new"},
-		{name: "register unchanged", second: `"true", register: [V]`, want: "$(echo ran >> OUT)`echo ran >> OUT`"},
-		{name: "register with a variable in the name", second: `"V=new", register: ["{N}"], env: {N: V}`, want: "new"},
-		{name: "export", second: `"export V=new"`, want: "new"},
-		{name: "export in single quotes", second: `"export V='new'"`, want: sqMarker + "new"},
+	const val = "$(echo ran >> OUT)`echo ran >> OUT`$P"
+	tbl := []struct{ name, second, wantVar string }{
+		{name: "register", second: `"V=new", register: [V]`, wantVar: val},
+		{name: "register unchanged", second: `"true", register: [V]`, wantVar: val},
+		{name: "register with a variable in the name", second: `"V=new", register: ["{N}"], env: {N: V}`, wantVar: val},
+		{name: "export", second: `"export V=new"`, wantVar: val},
+		{name: "export in single quotes", second: `"export V='new'"`, wantVar: sqMarker + val},
 	}
 	for _, tt := range tbl {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("SHELL", "/bin/sh")
+			t.Setenv("P", "base")
 			dir := t.TempDir()
 			out, src, pbFile := filepath.Join(dir, "out"), filepath.Join(dir, "src"), filepath.Join(dir, "spot.yml")
-			val := strings.ReplaceAll("$(echo ran >> OUT)`echo ran >> OUT`", "OUT", out)
-			require.NoError(t, os.WriteFile(src, []byte(val), 0o600))
-			body := strings.NewReplacer("SRC", src, "SECOND", tt.second).Replace(script)
-			require.NoError(t, os.WriteFile(pbFile, []byte("tasks:\n"+body), 0o600))
+			fill := strings.NewReplacer("OUT", out, "SRC", src, "SECOND", tt.second)
+			require.NoError(t, os.WriteFile(src, []byte(fill.Replace(val)), 0o600))
+			body := `tasks:
+  - {name: t1, commands: [{script: "V=$(cat SRC)", register: [V]}, {script: SECOND}, {script: "printenv V >> OUT"}]}
+  - {name: t2, commands: [{script: "printenv V >> OUT"}]}
+`
+			require.NoError(t, os.WriteFile(pbFile, []byte(fill.Replace(body)), 0o600))
 			pbook, err := config.New(pbFile, nil, nil)
 			require.NoError(t, err)
 			p := Process{Concurrency: 1, Playbook: pbook, Local: true, Logs: executor.MakeLogs(false, true, nil)}
 
 			resp, err := p.Run(t.Context(), "t1", "localhost")
 			require.NoError(t, err)
-			assert.Equal(t, strings.ReplaceAll(tt.want, "OUT", out), resp.Vars["V"])
+			assert.Equal(t, fill.Replace(tt.wantVar), resp.Vars["V"])
+			pbook.UpdateRegisteredVars(resp.Registered)
+			_, err = p.Run(t.Context(), "t2", "localhost")
+			require.NoError(t, err)
+
+			res, err := os.ReadFile(out)
+			require.NoError(t, err)
+			assert.Equal(t, strings.Repeat(fill.Replace(val)+"\n", 2), string(res))
+		})
+	}
+}
+
+func TestProcess_RunCapturedTextInRegisterName(t *testing.T) {
+	tbl := []struct{ name, val, second, want, err string }{
+		{name: "plain", val: "x", second: `"D_x=ok", register: ["D_{V}"]`, want: "ok"},
+		{name: "dots and dashes", val: "h-1.example", second: `"printf 'setvar D_h-1.example=ok'; exit", register: ["D_{V}"]`, want: "ok"},
+		{name: "substitution", val: "$(echo ran >> OUT)", second: `"true", register: ["D_{V}"]`, err: "can't set variable"},
+		{name: "separator", val: "x; echo ran >> OUT; #", second: `"true", register: ["D_{V}"]`, err: "can't set variable"},
+		{name: "another name", val: "x PATH", second: `"echo 'setvar D_x PATH=/tmp'; exit", register: ["D_{V}"]`, err: "can't set variable"},
+		{name: "assignment", val: "x=1", second: `"true", register: ["D_{V}"]`, err: "can't set variable"},
+		{name: "empty", val: "", second: `"true", register: ["{V}"]`, err: "can't set variable"},
+		{name: "exported name", val: "x PATH", second: `"echo 'setvar D_x PATH=/tmp'; exit\nexport D_{V}=1"`, err: "can't set variable"},
+		{name: "name without variables", val: "x", second: `"#!/bin/bash\nD=(ok)", register: ["D[0]"]`, want: "ok"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			dir := t.TempDir()
+			out, src, pbFile := filepath.Join(dir, "out"), filepath.Join(dir, "src"), filepath.Join(dir, "spot.yml")
+			fill := strings.NewReplacer("OUT", out, "SRC", src, "SECOND", tt.second)
+			require.NoError(t, os.WriteFile(src, []byte(fill.Replace(tt.val)), 0o600))
+			body := `tasks: [{name: t1, commands: [{script: "V=$(cat SRC)", register: [V]}, {script: SECOND}]}]`
+			require.NoError(t, os.WriteFile(pbFile, []byte(fill.Replace(body)), 0o600))
+			pbook, err := config.New(pbFile, nil, nil)
+			require.NoError(t, err)
+			p := Process{Concurrency: 1, Playbook: pbook, Local: true, Logs: executor.MakeLogs(false, true, nil)}
+
+			resp, err := p.Run(t.Context(), "t1", "localhost")
 			assert.NoFileExists(t, out)
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Contains(t, slices.Collect(maps.Values(resp.Registered)), tt.want)
 		})
 	}
 }
