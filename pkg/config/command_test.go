@@ -77,6 +77,8 @@ export BAR='foo'`,
 				"echo 'Goodbye, World!'",
 				" echo \"with space\"",
 				"export BAR='foo'",
+				"",
+				"(exit \"$?\") || exit \"$?\"",
 				"echo \"setvar FOO:SQ=${FOO}\"",
 				"echo \"setvar BAR:SQ=${BAR}\"",
 			},
@@ -101,6 +103,8 @@ export FOO='bar'
 				"export BAR",
 				"export FOO='bar'",
 				"  export BAZ='qux'",
+				"",
+				"(exit \"$?\") || exit \"$?\"",
 				"echo \"setvar FOO:SQ=${FOO}\"",
 				"echo \"setvar BAZ:SQ=${BAZ}\"",
 			},
@@ -125,6 +129,8 @@ export FOO='bar'`,
 				"echo 'Goodbye, World!'",
 				"export BAR",
 				"export FOO='bar'",
+				"",
+				"(exit \"$?\") || exit \"$?\"",
 				"echo \"setvar FOO:SQ=${FOO}\"",
 			},
 		},
@@ -148,6 +154,8 @@ export FOO='bar'`,
 				"echo 'Goodbye, World!'",
 				"export BAR",
 				"export FOO='bar'",
+				"",
+				"(exit \"$?\") || exit \"$?\"",
 				"echo \"setvar FOO:SQ=${FOO}\"",
 			},
 		},
@@ -218,6 +226,8 @@ echo 'Goodbye, World!'`,
 				"#!/bin/sh",
 				"set -e",
 				"export GREETING='Hello, World!'",
+				"",
+				"(exit \"$?\") || exit \"$?\"",
 				"echo \"setvar GREETING:SQ=${GREETING}\"",
 			},
 		},
@@ -234,6 +244,8 @@ echo 'Goodbye, World!'`,
 				"set -e",
 				"echo 'Hello, World!'",
 				"echo 'Goodbye, World!'",
+				"",
+				"(exit \"$?\") || exit \"$?\"",
 				"echo setvar foo=${foo}",
 			},
 		},
@@ -429,6 +441,8 @@ export E="it's # {T}"
 export S="{T}"
 export A_it's # export X=1=1
 echo it's # export X=1
+
+(exit "$?") || exit "$?"
 echo setvar A_it's # export X=1=${A_it's # export X=1}
 echo setvar R_it's # export X=1=${R_it's # export X=1}
 `, string(script))
@@ -701,7 +715,7 @@ func TestCmd_getScriptFile(t *testing.T) {
 			cmd: &Cmd{
 				Script: "echo 'Hello, World!'\nexport var1=blah\n export var2=baz",
 			},
-			expected: "#!/bin/sh\nset -e\necho 'Hello, World!'\nexport var1=blah\n export var2=baz\necho setvar var1=${var1}\necho setvar var2=${var2}\n",
+			expected: "#!/bin/sh\nset -e\necho 'Hello, World!'\nexport var1=blah\n export var2=baz\n\n(exit \"$?\") || exit \"$?\"\necho setvar var1=${var1}\necho setvar var2=${var2}\n",
 		},
 		{
 			name: "with exports and register",
@@ -709,7 +723,7 @@ func TestCmd_getScriptFile(t *testing.T) {
 				Script:   "echo 'Hello, World!'\nexport var1=blah\n export var2=baz",
 				Register: []string{"var21", "var22", "var23"},
 			},
-			expected: "#!/bin/sh\nset -e\necho 'Hello, World!'\nexport var1=blah\n export var2=baz\necho setvar var1=${var1}\necho setvar var2=${var2}\necho setvar var21=${var21}\necho setvar var22=${var22}\necho setvar var23=${var23}\n",
+			expected: "#!/bin/sh\nset -e\necho 'Hello, World!'\nexport var1=blah\n export var2=baz\n\n(exit \"$?\") || exit \"$?\"\necho setvar var1=${var1}\necho setvar var2=${var2}\necho setvar var21=${var21}\necho setvar var22=${var22}\necho setvar var23=${var23}\n",
 		},
 	}
 
@@ -1168,6 +1182,11 @@ echo 'Hello, World!'
 echo 'Goodbye, World!'
 `),
 		},
+		{
+			name:           "multi-line wait command with export",
+			cmd:            &Cmd{Wait: WaitInternal{Command: "export A=1\ntest -f /tmp/$A"}},
+			expectedReader: strings.NewReader("#!/bin/sh\nset -e\nexport A=1\ntest -f /tmp/$A\n"),
+		},
 	}
 
 	for _, tc := range testCases {
@@ -1233,6 +1252,11 @@ echo 'Hello, World!'
 echo 'Goodbye, World!'
 `),
 			expectedInvert: true,
+		},
+		{
+			name:           "multi-line condition with export",
+			cmd:            &Cmd{Condition: "export A=1\ntest -f /tmp/$A"},
+			expectedReader: strings.NewReader("#!/bin/sh\nset -e\nexport A=1\ntest -f /tmp/$A\n"),
 		},
 	}
 
