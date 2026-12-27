@@ -23,6 +23,11 @@ import (
 // skips the script without an error, with A=B it starts the script again without end
 var bareShellRe = regexp.MustCompile(`^\w[\w.+-]*$`)
 
+var fishRe = regexp.MustCompile(`(^|[/!\s])fish(\s|$)`)
+
+// IsFish reports whether a shell or a hashbang runs fish.
+func IsFish(shell string) bool { return fishRe.MatchString(shell) }
+
 // Cmd defines a single command. Yaml parsing is custom, because we want to allow "copy" to accept both single and multiple values
 type Cmd struct {
 	Name        string               `yaml:"name" toml:"name"`
@@ -148,7 +153,8 @@ func (cmd *Cmd) GetWait(env []string, render func(string) string) (command strin
 	elems := strings.Split(cmd.Wait.Command, "\n")
 	if len(elems) > 1 {
 		log.Printf("[DEBUG] wait command %q is multiline, using script file", cmd.Name)
-		return "", cmd.scriptFile(cmd.Wait.Command, nil, env, render)
+		head, body := cmd.scriptParts(cmd.Wait.Command, nil, nil, env, render) // nothing reads the variables of a wait
+		return "", strings.NewReader(head + body)
 	}
 
 	log.Printf("[DEBUG] wait command %q is single line, using command string", cmd.Name)
@@ -169,7 +175,7 @@ func (cmd *Cmd) GetCondition(env []string, render func(string) string) (command 
 	elems := strings.Split(cond, "\n")
 	if len(elems) > 1 {
 		log.Printf("[DEBUG] condition %q is multiline, using script file", cmd.Name)
-		head, body := cmd.scriptParts(cond, nil, env, render)
+		head, body := cmd.scriptParts(cond, nil, nil, env, render) // nothing reads the variables of a condition
 		if strings.TrimSpace(body) == "" {
 			return "", nil, inverted
 		}
@@ -283,12 +289,14 @@ func (cmd *Cmd) stripTrailingComment(s string) string {
 // scriptFile returns a reader for script file. All the lines in the command used as a script, with hashbang,
 // set -e and environment variables.
 func (cmd *Cmd) scriptFile(inp string, register, env []string, render func(string) string) (r io.Reader) {
-	head, body := cmd.scriptParts(inp, register, env, render)
+	head, body := cmd.scriptParts(inp, cmd.exports(inp), register, env, render)
 	return strings.NewReader(head + body)
 }
 
 // scriptParts returns the generated start of a script file and the script's own lines, with the variables filled in.
-func (cmd *Cmd) scriptParts(inp string, register, env []string, render func(string) string) (start, body string) {
+// the lines that print the variables from exports and register are added to the end.
+func (cmd *Cmd) scriptParts(inp string, exports []exportInfo, register, env []string,
+	render func(string) string) (start, body string) {
 	var head, buf bytes.Buffer          // the exports go between them and are not rendered
 	inp = strings.TrimPrefix(inp, "\n") // trim leading newline if present; can be due to multiline yaml format
 	lines := strings.Split(inp, "\n")
@@ -320,9 +328,16 @@ func (cmd *Cmd) scriptParts(inp string, register, env []string, render func(stri
 		buf.WriteString("\n")
 	}
 
+	hashbang, _, _ := strings.Cut(head.String(), "\n")
+	if (len(exports) > 0 || len(register) > 0) && !IsFish(hashbang) { // fish can't read $?
+		// the echo lines below would replace the status of the last command, so the script ends here if it failed.
+		// the blank line is for a script that ends in a backslash, which would join this line to its last command
+		buf.WriteString("\n(exit \"$?\") || exit \"$?\"\n")
+	}
+
 	// each exported variable is printed as a setvar command to be captured by the caller
 	exported := []string{} // collect all exported variables to avoid duplicates in setvar output
-	if exports := cmd.exports(inp); len(exports) > 0 {
+	if len(exports) > 0 {
 		for _, expInfo := range exports {
 			// include SQ marker for single-quoted variables
 			if expInfo.singleQuoted {

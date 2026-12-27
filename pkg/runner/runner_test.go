@@ -1543,6 +1543,92 @@ func TestProcess_RunOnExitFailed(t *testing.T) {
 	}
 }
 
+func TestProcess_RunScriptFileStatus(t *testing.T) {
+	const next, nextV = `, {script: "echo next >> OUT"}`, `, {script: "echo next $V >> OUT"}`
+	posix, all := []string{"sh", "bash", "zsh"}, []string{"sh", "bash", "zsh", "fish"}
+	tbl := []struct {
+		name            string
+		shells          []string
+		cmds, want, err string
+	}{
+		{name: "register", shells: posix, cmds: `{script: "sh -c 'exit 7' && V=1", register: [V]}` + nextV, err: "exit status 7"},
+		{name: "export", shells: posix, cmds: `{script: "export V=1\nsh -c 'exit 7' && true"}` + nextV, err: "exit status 7"},
+		{name: "export in single quotes", shells: posix, cmds: `{script: "export V='1'\nsh -c 'exit 7' && true"}` + nextV, err: "exit status 7"},
+		{name: "custom shebang", shells: posix, cmds: `{script: "#!SHELL\nsh -c 'exit 7' && V=1", register: [V]}` + nextV, err: "exit status 7"},
+		{name: "sh shebang", shells: []string{"fish"}, cmds: `{script: "#!/bin/sh\nsh -c 'exit 7' && V=1", register: [V]}` + nextV, err: "exit status 7"},
+		{name: "script with set +e", shells: posix, cmds: `{script: "set +e\nV=1\nsh -c 'exit 7'", register: [V]}` + nextV, err: "exit status 7"},
+		{name: "ignored error, nothing passed on", shells: posix, want: "next",
+			cmds: `{script: "V=1\nsh -c 'exit 7' && true", register: [V], options: {ignore_errors: true}}` + nextV},
+
+		// these worked before the check of the last command too
+		{name: "failure before the last command", shells: posix, cmds: `{script: "sh -c 'exit 7' && V=2\nV=1", register: [V]}` + nextV, want: "next 1"},
+		{name: "handled failure", shells: posix, cmds: `{script: "V=1\nsh -c 'exit 7' || true", register: [V]}` + nextV, want: "next 1"},
+		{name: "if with a false condition", shells: posix, cmds: `{script: "V=1\nif false; then V=2; fi", register: [V]}` + nextV, want: "next 1"},
+		{name: "names of a status in env", shells: posix, cmds: `{script: "V=1", register: [V], env: {rc: 5, ret: 5}}` + nextV, want: "next 1"},
+		{name: "digit in IFS", shells: posix, cmds: `{script: "V=1\nIFS=0", register: [V]}` + nextV, want: "next 1"},
+		{name: "backslash at the end", shells: posix, cmds: `{script: "V=1\ntrue \\", register: [V]}` + nextV, want: "next 1"},
+
+		{name: "on_exit with a false check", shells: posix, want: "next 1", err: "exit status 1",
+			cmds: `{script: "V=1", register: [V], on_exit: "[ -f OUT.none ] && rm OUT.none"}` + nextV},
+		{name: "on_exit with a handled false check", shells: posix, want: "next 1\ncleanup",
+			cmds: `{script: "V=1", register: [V], on_exit: "[ -f OUT.none ] && rm OUT.none || echo cleanup >> OUT"}` + nextV},
+
+		{name: "false cond with export", shells: all, want: "next",
+			cmds: `{script: "echo ran >> OUT", cond: "export A=OUT.none\ntest -f $A && true"}` + next},
+		{name: "false inverted cond with export", shells: all, want: "ran\nnext",
+			cmds: `{script: "echo ran >> OUT", cond: "! export A=OUT.none\ntest -f $A && true"}` + next},
+		{name: "true cond with export", shells: all, want: "ran\nnext",
+			cmds: `{script: "echo ran >> OUT", cond: "export A=OUT.none\ntest ! -f $A && true"}` + next},
+		{name: "true inverted cond with export", shells: all, want: "next",
+			cmds: `{script: "echo ran >> OUT", cond: "! export A=OUT.none\ntest ! -f $A && true"}` + next},
+		{name: "true cond with export in a skipped branch", shells: posix, want: "ran\nnext",
+			cmds: `{script: "echo ran >> OUT", cond: "set -u\nif false; then\nexport A=1\nfi\ntrue"}` + next},
+		{name: "false wait with export", shells: all, err: "timeout exceeded",
+			cmds: `{wait: {cmd: "export A=OUT.none\ntest -f $A && true", timeout: 300ms, interval: 10ms}}` + next},
+		{name: "true wait with export", shells: all, want: "next",
+			cmds: `{wait: {cmd: "export A=OUT.none\ntest ! -f $A && true", timeout: 300ms, interval: 10ms}}` + next},
+
+		// a fish script doesn't get the check, as fish can't read $?
+		{name: "two lines", shells: all, cmds: `{script: "echo one >> OUT\necho two >> OUT"}`, want: "one\ntwo"},
+		{name: "register of a name with a value in env", shells: all, want: "ran\nnext old",
+			cmds: `{script: "echo ran >> OUT", register: [V], env: {V: old}}` + nextV},
+	}
+	for _, tt := range tbl {
+		for _, shell := range tt.shells {
+			t.Run(shell+", "+tt.name, func(t *testing.T) {
+				path, err := exec.LookPath(shell)
+				if err != nil {
+					t.Skipf("%s is not installed", shell)
+				}
+				t.Setenv("SHELL", "/bin/sh")
+				t.Setenv("V", "")
+				dir := t.TempDir()
+				out, pbFile := filepath.Join(dir, "out"), filepath.Join(dir, "spot.yml")
+				body := fmt.Sprintf("local_shell: %s\ntasks: [{name: t1, options: {local: true}, commands: [%s]}]\n",
+					path, strings.NewReplacer("OUT", out, "SHELL", path).Replace(tt.cmds))
+				require.NoError(t, os.WriteFile(pbFile, []byte(body), 0o600))
+				pbook, err := config.New(pbFile, nil, nil)
+				require.NoError(t, err)
+				p := Process{Concurrency: 1, Playbook: pbook, Local: true, Logs: executor.MakeLogs(false, true, nil)}
+
+				_, err = p.Run(t.Context(), "t1", "localhost")
+				if tt.err != "" {
+					require.ErrorContains(t, err, tt.err)
+				} else {
+					require.NoError(t, err)
+				}
+				if tt.want == "" {
+					require.NoFileExists(t, out)
+					return
+				}
+				res, err := os.ReadFile(out)
+				require.NoError(t, err)
+				require.Equal(t, tt.want+"\n", string(res))
+			})
+		}
+	}
+}
+
 func TestProcess_RunTaskWithWait(t *testing.T) {
 	ctx := context.Background()
 	testingHostAndPort, teardown := startTestContainer(t)

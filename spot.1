@@ -1305,6 +1305,15 @@ commands\f[B]:\f[R]
     copy\f[B]:\f[R] \f[B]{\f[R]src\f[B]:\f[R] $FILE_NAME\f[B],\f[R] dest\f[B]:\f[R] /tmp/file2\f[B]}\f[R]
 .EE
 .PP
+If a script with \f[CR]export\f[R] or \f[CR]register\f[R] fails, it
+passes no variables on, also with \f[CR]ignore_errors: true\f[R].
+Its last command counts too: a last line such as
+\f[CR][ \-f /tmp/file1 ] && FOUND=yes\f[R] fails the script if there is
+no such file, \f[CR]if [ \-f /tmp/file1 ]; then FOUND=yes; fi\f[R]
+doesn\(aqt.
+\f[CR]on_exit\f[R] has the \f[CR]register\f[R] of its command, so the
+same is true for it.
+.PP
 Another unique feature of the registered variables is that they can be
 used not only in the subsequent commands for the current task but also
 in the subsequent tasks.
