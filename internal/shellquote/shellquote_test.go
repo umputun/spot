@@ -11,7 +11,7 @@ import (
 )
 
 func TestReachesShellUnchanged(t *testing.T) {
-	values := []string{`location ~ \.php$ {`, `it's \1`, `C:\\dir`, `a\'b`, `end\`, "a&b|c\\&"}
+	values := []string{`location ~ \.php$ {`, `it's \1`, `$HOME $(id) ${X} "q" \"`, "`id` \\`", `C:\\dir`, `a\'b`, `end\`, "a&b|c\\&"}
 	for _, shell := range []string{"sh", "bash", "dash", "zsh", "fish"} {
 		t.Run(shell, func(t *testing.T) {
 			path, err := exec.LookPath(shell)
@@ -20,6 +20,10 @@ func TestReachesShellUnchanged(t *testing.T) {
 			}
 			for _, v := range values {
 				out, err := exec.Command(path, "-c", fmt.Sprintf("printf %%s '%s'", Single(v))).Output()
+				require.NoError(t, err)
+				assert.Equal(t, v, string(out))
+
+				out, err = exec.Command(path, "-c", "printf %s \""+Double(v)+"\"").Output()
 				require.NoError(t, err)
 				assert.Equal(t, v, string(out))
 

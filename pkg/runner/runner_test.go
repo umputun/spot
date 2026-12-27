@@ -1076,6 +1076,8 @@ func TestProcess_RunEnvReferences(t *testing.T) {
 			`{script: "cat 'OUT.v-{NAME}' >> OUT"}`, want: "hi"},
 		{name: "captured json in a substitution", cmds: `{script: "export H='{\"id\":\"a\"}'"}, ` +
 			`{script: "printenv F >> OUT", env: {F: "$(printf %s '$G')", G: $H}}`, want: `{"id":"a"}`},
+		{name: "captured in single quotes environment", cmds: `{script: "export H='p$X $(id)'"}, {script: "printenv H >> OUT"}, ` +
+			`{script: "true", register: [H]}, {script: "printenv H >> OUT"}`, want: "p$X $(id)\np$X $(id)"},
 		{name: "captured tab and dollar", cmds: `{script: "export H='a\tb'\nexport D=\"p\\\\\\$x\""}, ` +
 			`{script: "printenv F >> OUT; printenv G >> OUT", env: {F: "x$H", G: "u:$D@h"}}`, want: "xa\tb\nu:p$x@h"},
 		{name: "captured text list delete", cmds: capture + `{script: "touch OUT.v-n 'OUT.v-{NAME}'"}, {delete: [{path: "OUT.$CAP"}], env: {NAME: n}}, ` +
@@ -1130,6 +1132,76 @@ func TestProcess_RunEnvReferences(t *testing.T) {
 	}
 }
 
+func TestProcess_RunCapturedTextIsNotExpanded(t *testing.T) {
+	tbl := []struct{ name, val string }{
+		{name: "substitution", val: "$(echo ran >> OUT)"},
+		{name: "backticks", val: "`echo ran >> OUT`"},
+		{name: "closing quote", val: `"; echo ran >> OUT; "`},
+		{name: "dollars", val: "$2b$10$P"},
+		{name: "reference and default", val: "{P} ${P:-x}"},
+		{name: "quotes and backslashes", val: `say "hi" \ it's \$P`},
+		{name: "tab", val: "a\tb"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			t.Setenv("P", "base")
+			dir := t.TempDir()
+			out, src, pbFile := filepath.Join(dir, "out"), filepath.Join(dir, "src"), filepath.Join(dir, "spot.yml")
+			val := strings.ReplaceAll(tt.val, "OUT", out)
+			require.NoError(t, os.WriteFile(src, []byte(val), 0o600))
+			body := `tasks:
+  - {name: t1, commands: [{script: "IFS=\nV=$(cat SRC)", register: [V]}, {script: "printenv V >> OUT", cond: "true", on_exit: "printenv V >> OUT"}]}
+  - {name: t2, commands: [{wait: {cmd: "printenv V >> OUT", timeout: 1s, interval: 10ms}}, {script: "true\nprintenv V >> OUT"}]}
+`
+			require.NoError(t, os.WriteFile(pbFile, []byte(strings.NewReplacer("OUT", out, "SRC", src).Replace(body)), 0o600))
+			pbook, err := config.New(pbFile, nil, nil)
+			require.NoError(t, err)
+			p := Process{Concurrency: 1, Playbook: pbook, Local: true, Logs: executor.MakeLogs(false, true, nil)}
+
+			resp, err := p.Run(t.Context(), "t1", "localhost")
+			require.NoError(t, err)
+			pbook.UpdateRegisteredVars(resp.Registered)
+			_, err = p.Run(t.Context(), "t2", "localhost")
+			require.NoError(t, err)
+
+			res, err := os.ReadFile(out)
+			require.NoError(t, err)
+			assert.Equal(t, strings.Repeat(val+"\n", 4), string(res))
+		})
+	}
+}
+
+func TestProcess_RunCapturedNameSetAgain(t *testing.T) {
+	const script = "  - {name: t1, commands: [{script: \"V=$(cat SRC)\", register: [V]}, {script: SECOND}]}\n"
+	tbl := []struct{ name, second, want string }{
+		{name: "register", second: `"V=new", register: [V]`, want: "new"},
+		{name: "register unchanged", second: `"true", register: [V]`, want: "$(echo ran >> OUT)`echo ran >> OUT`"},
+		{name: "register with a variable in the name", second: `"V=new", register: ["{N}"], env: {N: V}`, want: "new"},
+		{name: "export", second: `"export V=new"`, want: "new"},
+		{name: "export in single quotes", second: `"export V='new'"`, want: sqMarker + "new"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			dir := t.TempDir()
+			out, src, pbFile := filepath.Join(dir, "out"), filepath.Join(dir, "src"), filepath.Join(dir, "spot.yml")
+			val := strings.ReplaceAll("$(echo ran >> OUT)`echo ran >> OUT`", "OUT", out)
+			require.NoError(t, os.WriteFile(src, []byte(val), 0o600))
+			body := strings.NewReplacer("SRC", src, "SECOND", tt.second).Replace(script)
+			require.NoError(t, os.WriteFile(pbFile, []byte("tasks:\n"+body), 0o600))
+			pbook, err := config.New(pbFile, nil, nil)
+			require.NoError(t, err)
+			p := Process{Concurrency: 1, Playbook: pbook, Local: true, Logs: executor.MakeLogs(false, true, nil)}
+
+			resp, err := p.Run(t.Context(), "t1", "localhost")
+			require.NoError(t, err)
+			assert.Equal(t, strings.ReplaceAll(tt.want, "OUT", out), resp.Vars["V"])
+			assert.NoFileExists(t, out)
+		})
+	}
+}
+
 func TestProcess_onErrorEnv(t *testing.T) {
 	tbl := []struct {
 		name, onError, want string
@@ -1141,6 +1213,8 @@ func TestProcess_onErrorEnv(t *testing.T) {
 		{name: "error text in a value is empty", onError: "echo '[$E] $SPOT_ERROR' > OUT", env: map[string]string{"E": "{SPOT_ERROR}"}, want: "[] boom"},
 		{name: "lines from a value", onError: "$HOOK", env: map[string]string{"HOOK": "true\necho '$V' > OUT", "V": "v"}, want: "v"},
 		{name: "captured text", onError: "echo '$CAP' > OUT", env: map[string]string{"CAP": "v-{N}", "N": "n"}, captured: map[string]bool{"CAP": true}, want: "v-{N}"},
+		{name: "captured text is not run", onError: "printenv CAP >> OUT", env: map[string]string{"CAP": "$(echo ran >> OUT)$P"},
+			captured: map[string]bool{"CAP": true}, want: "$(echo ran >> OUT)$P"},
 		{name: "loop", onError: "echo ran > OUT", env: map[string]string{"A": "x$B", "B": "y$A"}, want: "ran"},
 	}
 	for _, tt := range tbl {
@@ -1158,7 +1232,7 @@ func TestProcess_onErrorEnv(t *testing.T) {
 				exec: execCmd{tsk: tsk, hostAddr: "h1:22", cmd: config.Cmd{Environment: env, Captured: tt.captured}}})
 			res, err := os.ReadFile(out)
 			require.NoError(t, err)
-			require.Equal(t, tt.want+"\n", string(res))
+			require.Equal(t, strings.ReplaceAll(tt.want, "OUT", out)+"\n", string(res))
 		})
 	}
 }

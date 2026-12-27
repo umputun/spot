@@ -605,7 +605,7 @@ func (p *PlayBook) AllSecretValues() []string {
 		forms := make([]string, 0, 34)
 		for _, v := range []string{secret, joined, strings.TrimSpace(joined)} { // a captured variable is trimmed
 			forms = append(forms, shellquote.SedReplacement(v))
-			for _, f := range []string{v, dollars(v), secretQuoter.Replace(v), p.quoteInner(v), dollars(p.quoteInner(v))} {
+			for _, f := range []string{v, dollars(v), shellquote.Double(v), p.quoteInner(v), dollars(p.quoteInner(v))} {
 				forms = append(forms, f, shellquote.Single(f))
 			}
 		}

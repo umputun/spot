@@ -951,15 +951,18 @@ func (tm *templater) applyScript(inp string) string {
 func (tm *templater) exports() (res []string) {
 	vals := make(map[string]string, len(tm.env))
 	for _, name := range slices.Sorted(maps.Keys(tm.env)) {
-		vals[name] = strconv.Quote(tm.env[name])
-		switch {
-		case tm.configured(name):
+		if tm.configured(name) {
 			parent := name
 			if slices.Contains(predefinedVars, name) {
 				parent = "" // SPOT_TASK="{SPOT_TASK}" has the built-in in it, not itself
 			}
-			vals[name] = tm.fill(vals[name], fillMode{exported: true}, parent) // inserted text keeps its own quotes, as in a script
-		case strings.Contains(vals[name], "${"):
+			// inserted text keeps its own quotes, as in a script
+			vals[name] = tm.fill(strconv.Quote(tm.env[name]), fillMode{exported: true}, parent)
+			continue
+		}
+		text := strings.TrimPrefix(tm.env[name], sqMarker)
+		vals[name] = `"` + shellquote.Double(text) + `"` // the output of a host must not run on another one
+		if strings.Contains(text, "${") {
 			tm.fishErr = fmt.Sprintf("fish can't read ${ in the value of %s", name)
 		}
 	}

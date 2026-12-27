@@ -320,32 +320,39 @@ func (cmd *Cmd) scriptParts(inp string, register, env []string, render func(stri
 		buf.WriteString("\n")
 	}
 
+	var setvars strings.Builder
 	// each exported variable is printed as a setvar command to be captured by the caller
-	exported := []string{} // collect all exported variables to avoid duplicates in setvar output
-	if exports := cmd.exports(inp); len(exports) > 0 {
-		for _, expInfo := range exports {
-			// include SQ marker for single-quoted variables
-			if expInfo.singleQuoted {
-				buf.WriteString(fmt.Sprintf("echo \"setvar %s:SQ=${%s}\"\n", expInfo.key, expInfo.key))
-			} else {
-				buf.WriteString(fmt.Sprintf("echo setvar %s=${%s}\n", expInfo.key, expInfo.key))
-			}
-			exported = append(exported, expInfo.key)
-		}
+	exports := cmd.exports(inp)
+	exported := make([]string, 0, len(exports)) // collect all exported variables to avoid duplicates in setvar output
+	for _, expInfo := range exports {
+		setvars.WriteString(cmd.setvarLine(expInfo, render))
+		exported = append(exported, expInfo.key)
 	}
 
 	// each register variable is printed as a setvar command to be captured by the caller
-	if len(register) > 0 {
-		for _, v := range register {
-			if stringutils.Contains(v, exported) {
-				// if already exported, we don't need to print it again
-				continue
-			}
-			buf.WriteString(fmt.Sprintf("echo setvar %s=${%s}\n", v, v))
+	for _, v := range register {
+		if stringutils.Contains(v, exported) {
+			// if already exported, we don't need to print it again
+			continue
 		}
+		setvars.WriteString(cmd.setvarLine(exportInfo{key: v}, render))
 	}
 
-	return head.String() + envs.String(), render(buf.String())
+	return head.String() + envs.String(), render(buf.String()) + setvars.String()
+}
+
+// setvarLine returns the script line printing a variable for the caller, with the variables filled in.
+// a name with a value captured before is left to the shell, as text from a host would run if it was filled in.
+func (cmd *Cmd) setvarLine(v exportInfo, render func(string) string) string {
+	name, ref := v.key, "${"+v.key+"}"
+	if resolved := render(v.key); cmd.Captured[resolved] {
+		name, ref = resolved, "$"+resolved // fish can't read ${NAME}
+		render = func(s string) string { return s }
+	}
+	if v.singleQuoted { // include SQ marker for single-quoted variables
+		return render(fmt.Sprintf("echo \"setvar %s:SQ=%s\"\n", name, ref))
+	}
+	return render(fmt.Sprintf("echo setvar %s=%s\n", name, ref))
 }
 
 type exportInfo struct {
@@ -397,10 +404,6 @@ func (cmd *Cmd) hasShebang(inp string) bool {
 	return strings.HasPrefix(inp, "#!") // the kernel reads a shebang only at byte zero
 }
 
-// secretQuoter escapes a value for a double-quoted shell string, so "$" and "`" in a secret are not expanded.
-// a backtick closes the quote and is escaped outside it, since fish keeps a \` inside double quotes literally
-var secretQuoter = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\"\\`\"")
-
 // getSecrets returns a sorted list of secrets keys from the secrets slice (part of the command).
 // a key that is not a shell name is left out: "export a/b=..." stops a script, a bare "a/b=..."
 // runs as a command, and a key such as "TOKEN=prod" would export TOKEN.
@@ -412,7 +415,7 @@ func (cmd *Cmd) getSecrets() []string {
 			continue
 		}
 		if v := cmd.Secrets[k]; v != "" {
-			secrets = append(secrets, k+`="`+secretQuoter.Replace(v)+`"`)
+			secrets = append(secrets, k+`="`+shellquote.Double(v)+`"`)
 		}
 	}
 	slices.Sort(secrets)
