@@ -44,3 +44,18 @@ func Unquote(s string) (string, bool) {
 
 // SedReplacement escapes s for use as the literal replacement of a single-quoted sed 's|...|...|' command.
 func SedReplacement(s string) string { return Single(sed.Replace(s)) }
+
+// IsName reports whether s can be used as a shell variable name.
+func IsName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i, r := range s {
+		isLetter := r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
+		isDigit := r >= '0' && r <= '9'
+		if !isLetter && (i == 0 || !isDigit) {
+			return false
+		}
+	}
+	return true
+}

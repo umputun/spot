@@ -48,3 +48,19 @@ func TestUnquote(t *testing.T) {
 		assert.Empty(t, got)
 	}
 }
+
+func TestIsName(t *testing.T) {
+	tbl := []struct {
+		in   string
+		want bool
+	}{
+		{"DB_PASS", true}, {"_x1", true}, {"a", true}, {"", false}, {"1abc", false},
+		{"deploy/sudo-password", false}, {"my-key", false}, {"a.b", false},
+		{"a b", false}, {"a$(id)", false}, {"É", false},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.in, func(t *testing.T) {
+			assert.Equal(t, tt.want, IsName(tt.in))
+		})
+	}
+}

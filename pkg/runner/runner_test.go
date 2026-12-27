@@ -1253,6 +1253,38 @@ func TestProcess_RunCapturedTextInRegisterName(t *testing.T) {
 	}
 }
 
+func TestProcess_RunCapturedTextInEnvName(t *testing.T) {
+	tbl := []struct{ name, val, second string }{
+		{name: "script", val: "$(echo ran >> OUT)", second: `script: "echo ok >> OUT"`},
+		{name: "script file", val: "$(echo ran >> OUT)", second: `script: "true\necho ok >> OUT"`},
+		{name: "cond", val: "$(echo ran >> OUT)", second: `script: "echo ok >> OUT", cond: "true"`},
+		{name: "on_exit", val: "$(echo ran >> OUT)", second: `echo: hi, on_exit: "echo ok >> OUT"`},
+		{name: "another name", val: "x PATH", second: `script: "ls / > /dev/null && echo ok >> OUT"`},
+		{name: "dots and dashes", val: "h-1.example", second: `script: "true\necho ok >> OUT"`},
+		{name: "used in the text", val: "h-1.example", second: `script: "true\necho {D_{V}} >> OUT"`},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SHELL", "/bin/sh")
+			dir := t.TempDir()
+			out, src, pbFile := filepath.Join(dir, "out"), filepath.Join(dir, "src"), filepath.Join(dir, "spot.yml")
+			fill := strings.NewReplacer("OUT", out, "SRC", src)
+			require.NoError(t, os.WriteFile(src, []byte(fill.Replace(tt.val)), 0o600))
+			body := `tasks: [{name: t1, commands: [{script: "V=$(cat SRC)", register: [V]}, {` + tt.second + `, env: {"D_{V}": ok}}]}]`
+			require.NoError(t, os.WriteFile(pbFile, []byte(fill.Replace(body)), 0o600))
+			pbook, err := config.New(pbFile, nil, nil)
+			require.NoError(t, err)
+			p := Process{Concurrency: 1, Playbook: pbook, Local: true, Logs: executor.MakeLogs(false, true, nil)}
+
+			_, err = p.Run(t.Context(), "t1", "localhost")
+			require.NoError(t, err)
+			res, err := os.ReadFile(out)
+			require.NoError(t, err)
+			assert.Equal(t, "ok\n", string(res))
+		})
+	}
+}
+
 func TestProcess_onErrorEnv(t *testing.T) {
 	tbl := []struct {
 		name, onError, want string
@@ -1614,6 +1646,37 @@ func TestProcess_RunOnExitWithCond(t *testing.T) {
 			res, err := os.ReadFile(out)
 			require.NoError(t, err)
 			require.Equal(t, tt.want+"\n", string(res))
+		})
+	}
+}
+
+func TestProcess_RunOnExitWithTemplatedRegister(t *testing.T) {
+	tbl := []struct{ name, register, want, err string }{
+		{name: "command name", register: "R_{SPOT_COMMAND}", want: "exit\n"},
+		{name: "invalid name", register: "R_{BAD}", err: "can't set variable"},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			out, pbFile := filepath.Join(dir, "out"), filepath.Join(dir, "spot.yml")
+			body := fmt.Sprintf(`tasks: [{name: t1, commands: [{name: deploy, script: "R_deploy=v", register: ["%s"], `+
+				`env: {BAD: "x; echo ran >> %s; #"}, on_exit: "echo exit >> %s"}]}]`, tt.register, out, out)
+			require.NoError(t, os.WriteFile(pbFile, []byte(body), 0o600))
+			pbook, err := config.New(pbFile, nil, nil)
+			require.NoError(t, err)
+			p := Process{Concurrency: 1, Playbook: pbook, Local: true, Logs: executor.MakeLogs(false, true, nil)}
+
+			resp, err := p.Run(t.Context(), "t1", "localhost")
+			if tt.err != "" {
+				require.ErrorContains(t, err, tt.err)
+				assert.NoFileExists(t, out)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "v", resp.Registered["R_deploy"])
+			res, err := os.ReadFile(out)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, string(res))
 		})
 	}
 }

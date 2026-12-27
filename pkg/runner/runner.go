@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"text/template"
@@ -339,6 +340,13 @@ func (p *Process) execCommand(ctx context.Context, ec execCmd) (resp execCmdResp
 			}
 			// we need to defer it because it changes the command name and script
 			log.Printf("[DEBUG] defer execution on_exit script on %s for %s", ec.hostAddr, ec.cmd.Name)
+			tmpl := ec.templater()
+			ec.cmd.Register = slices.Clone(ec.cmd.Register)
+			for i, name := range ec.cmd.Register { // {SPOT_COMMAND} in a name is the command, not its on_exit
+				if resolved := tmpl.apply(name); varNameRe.MatchString(resolved) {
+					ec.cmd.Register[i] = resolved
+				}
+			}
 			// use the same executor as for the main command but with different script and name
 			ec.cmd.Name = "on exit for " + ec.cmd.Name
 			ec.cmd.Script = ec.cmd.OnExit

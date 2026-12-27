@@ -208,21 +208,6 @@ func (cmd *Cmd) wrapCommand(script string, env []string, render func(string) str
 	return fmt.Sprintf("%s -c '%s'", render(cmd.shell()), shellquote.Single(body.String()))
 }
 
-// isShellName reports whether s can be used as a shell variable name.
-func (cmd *Cmd) isShellName(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i, r := range s {
-		isLetter := r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
-		isDigit := r >= '0' && r <= '9'
-		if !isLetter && (i == 0 || !isDigit) {
-			return false
-		}
-	}
-	return true
-}
-
 // stripTrailingComment removes a trailing shell comment from a single line. a '#' starts a comment only
 // at the beginning of a word and outside quotes and substitutions, so ${VAR#prefix} and "fix #1" are preserved.
 // a line with unbalanced ones is left whole.
@@ -411,7 +396,7 @@ func (cmd *Cmd) hasShebang(inp string) bool {
 func (cmd *Cmd) getSecrets() []string {
 	secrets := []string{}
 	for _, k := range cmd.Options.Secrets {
-		if !cmd.isShellName(k) {
+		if !shellquote.IsName(k) {
 			continue
 		}
 		if v := cmd.Secrets[k]; v != "" {
@@ -594,7 +579,7 @@ func (cmd *Cmd) validateSecretsFile() error {
 	}
 	seen := make(map[string]bool, len(sf.Vars))
 	for _, v := range sf.Vars {
-		if !cmd.isShellName(v.Name) {
+		if !shellquote.IsName(v.Name) {
 			return fmt.Errorf("secrets_file variable name %q is invalid", v.Name)
 		}
 		if seen[v.Name] {

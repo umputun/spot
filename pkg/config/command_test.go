@@ -353,22 +353,6 @@ func TestCmd_scriptCommandExportsSecrets(t *testing.T) {
 	})
 }
 
-func TestCmd_isShellName(t *testing.T) {
-	tbl := []struct {
-		in   string
-		want bool
-	}{
-		{"DB_PASS", true}, {"_x1", true}, {"a", true}, {"", false}, {"1abc", false},
-		{"deploy/sudo-password", false}, {"my-key", false}, {"a.b", false},
-	}
-	cmd := &Cmd{}
-	for _, tt := range tbl {
-		t.Run(tt.in, func(t *testing.T) {
-			assert.Equal(t, tt.want, cmd.isShellName(tt.in))
-		})
-	}
-}
-
 func TestCmd_secretsReachShellUnchanged(t *testing.T) {
 	secret := "Xk9$Lm2#q\"x`id`\\"
 	cmd := &Cmd{Secrets: map[string]string{"DB_PASS": secret}, Options: CmdOptions{Secrets: []string{"DB_PASS"}}}

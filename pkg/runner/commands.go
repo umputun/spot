@@ -962,10 +962,14 @@ func (tm *templater) applyScript(inp string) string {
 	return tm.fill(inp, fillMode{exported: true})
 }
 
-// exports returns the environment as NAME="value", ready for the shell
+// exports returns the environment as NAME="value", ready for the shell. a name that is not a shell name is left out, as
+// no shell exports it, and one with text from a host in it could run there.
 func (tm *templater) exports() (res []string) {
 	vals := make(map[string]string, len(tm.env))
 	for _, name := range slices.Sorted(maps.Keys(tm.env)) {
+		if !shellquote.IsName(tm.apply(name)) {
+			continue
+		}
 		if tm.configured(name) {
 			parent := name
 			if slices.Contains(predefinedVars, name) {
