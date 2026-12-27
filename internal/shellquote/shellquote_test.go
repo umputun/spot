@@ -11,7 +11,7 @@ import (
 )
 
 func TestReachesShellUnchanged(t *testing.T) {
-	values := []string{`location ~ \.php$ {`, `it's \1`, `C:\\dir`, `a\'b`, `end\`, "a&b|c\\&"}
+	values := []string{`location ~ \.php$ {`, `it's \1`, `$HOME $(id) ${X} "q" \"`, "`id` \\`", `C:\\dir`, `a\'b`, `end\`, "a&b|c\\&"}
 	for _, shell := range []string{"sh", "bash", "dash", "zsh", "fish"} {
 		t.Run(shell, func(t *testing.T) {
 			path, err := exec.LookPath(shell)
@@ -20,6 +20,10 @@ func TestReachesShellUnchanged(t *testing.T) {
 			}
 			for _, v := range values {
 				out, err := exec.Command(path, "-c", fmt.Sprintf("printf %%s '%s'", Single(v))).Output()
+				require.NoError(t, err)
+				assert.Equal(t, v, string(out))
+
+				out, err = exec.Command(path, "-c", "printf %s \""+Double(v)+"\"").Output()
 				require.NoError(t, err)
 				assert.Equal(t, v, string(out))
 
@@ -42,5 +46,21 @@ func TestUnquote(t *testing.T) {
 		got, ok := Unquote(v)
 		assert.False(t, ok, v)
 		assert.Empty(t, got)
+	}
+}
+
+func TestIsName(t *testing.T) {
+	tbl := []struct {
+		in   string
+		want bool
+	}{
+		{"DB_PASS", true}, {"_x1", true}, {"a", true}, {"", false}, {"1abc", false},
+		{"deploy/sudo-password", false}, {"my-key", false}, {"a.b", false},
+		{"a b", false}, {"a$(id)", false}, {"É", false},
+	}
+	for _, tt := range tbl {
+		t.Run(tt.in, func(t *testing.T) {
+			assert.Equal(t, tt.want, IsName(tt.in))
+		})
 	}
 }

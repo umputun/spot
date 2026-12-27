@@ -100,6 +100,13 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 
 	tmpl := ec.templater()
 
+	for _, name := range slices.Concat(ec.cmd.Register, ec.cmd.ExportedNames()) {
+		// the name goes into this script and the exports of the next commands as it is
+		if resolved := tmpl.apply(name); resolved != name && !varNameRe.MatchString(resolved) {
+			return resp, ec.errorFmt("can't set variable %q, invalid name %q", name, resolved)
+		}
+	}
+
 	processedRegister := make([]string, 0, len(ec.cmd.Register))
 	for _, regVar := range ec.cmd.Register {
 		processed := tmpl.apply(regVar)
@@ -160,7 +167,7 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 		}
 
 		keyPart := strings.TrimSpace(parts[0])
-		val := strings.TrimSpace(parts[1])
+		val := strings.TrimSpace(strings.ReplaceAll(parts[1], "\x00", "")) // a command with a zero byte in it can't run
 
 		// check if this was a single-quoted variable
 		var key string
@@ -176,6 +183,10 @@ func (ec *execCmd) Script(ctx context.Context) (resp execCmdResp, err error) {
 		if !declared[key] {
 			log.Printf("[DEBUG] ignore undeclared variable %q in the output of %q", key, ec.cmd.Name)
 			continue
+		}
+
+		if ec.cmd.Captured[key] { // the first captured value stays, in this task and in the next ones
+			val = strings.TrimPrefix(ec.cmd.Environment[key], sqMarker)
 		}
 
 		// for single-quoted values, add a marker prefix
@@ -922,6 +933,10 @@ var predefinedVars = []string{"SPOT_REMOTE_HOST", "SPOT_REMOTE_NAME", "SPOT_COMM
 // shellNameRe matches a name the shell can read as a variable, such as $NAME, ${NAME:-default} or NAME in $((NAME + 1))
 var shellNameRe = regexp.MustCompile(`(\$\{?)?([A-Za-z_][A-Za-z0-9_]*)(\}?)`)
 
+// varNameRe matches a name that is safe in a script. dots and dashes, as in VAR_192.168.1.10, are allowed for the
+// names spot fills in by itself
+var varNameRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
+
 // fillMode defines how variables are filled in
 type fillMode struct {
 	literal  bool // the text is quoted later, so it needs no shell escapes or braces
@@ -947,19 +962,26 @@ func (tm *templater) applyScript(inp string) string {
 	return tm.fill(inp, fillMode{exported: true})
 }
 
-// exports returns the environment as NAME="value", ready for the shell
+// exports returns the environment as NAME="value", ready for the shell. a name that is not a shell name is left out, as
+// no shell exports it, and one with text from a host in it could run there.
 func (tm *templater) exports() (res []string) {
 	vals := make(map[string]string, len(tm.env))
 	for _, name := range slices.Sorted(maps.Keys(tm.env)) {
-		vals[name] = strconv.Quote(tm.env[name])
-		switch {
-		case tm.configured(name):
+		if !shellquote.IsName(tm.apply(name)) {
+			continue
+		}
+		if tm.configured(name) {
 			parent := name
 			if slices.Contains(predefinedVars, name) {
 				parent = "" // SPOT_TASK="{SPOT_TASK}" has the built-in in it, not itself
 			}
-			vals[name] = tm.fill(vals[name], fillMode{exported: true}, parent) // inserted text keeps its own quotes, as in a script
-		case strings.Contains(vals[name], "${"):
+			// inserted text keeps its own quotes, as in a script
+			vals[name] = tm.fill(strconv.Quote(tm.env[name]), fillMode{exported: true}, parent)
+			continue
+		}
+		text := strings.TrimPrefix(tm.env[name], sqMarker)
+		vals[name] = `"` + shellquote.Double(text) + `"` // the output of a host must not run on another one
+		if strings.Contains(text, "${") {
 			tm.fishErr = fmt.Sprintf("fish can't read ${ in the value of %s", name)
 		}
 	}

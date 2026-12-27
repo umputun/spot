@@ -228,8 +228,8 @@ func Test_templaterOrder(t *testing.T) {
 	tmpl := templater{task: &config.Task{}, captured: map[string]bool{"CAP": true}, env: map[string]string{
 		"A": "x$B", "B": "{C}y", "C": "c${D}", "D": "d", "CAP": "v-{D}$A", "E": "$CAP-$D", "Q": sqMarker + "p$D", "R": "\"$Q$A",
 		"P": "$P:/opt", "N": "{P}/n", "S": "$P$D", "T": "$U", "U": "$Q$A$S"}}
-	const exports = `A="xcdy"; B="cdy"; C="cd"; CAP="v-{D}$A"; D="d"; E="v-{D}$A-d"; P="$P:/opt"; N="${P}/n"; ` +
-		`Q="__SQ__:p$D"; R="\"p\$Dxcdy"; S="${P}d"; T="p\$Dxcdy${P}d"; U="p\$Dxcdy${P}d"`
+	const exports = `A="xcdy"; B="cdy"; C="cd"; CAP="v-{D}\$A"; D="d"; E="v-{D}$A-d"; P="$P:/opt"; N="${P}/n"; ` +
+		`Q="p\$D"; R="\"p\$Dxcdy"; S="${P}d"; T="p\$Dxcdy${P}d"; U="p\$Dxcdy${P}d"`
 	for range 100 {
 		require.Equal(t, exports, strings.Join(tmpl.exports(), "; "))
 		require.Equal(t, `xcdy v-{D}$A-d "p\$Dxcdy ${P}/n ${P}d $P`, tmpl.applyScript("$A $E $R $N $S $P"))

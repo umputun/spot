@@ -208,21 +208,6 @@ func (cmd *Cmd) wrapCommand(script string, env []string, render func(string) str
 	return fmt.Sprintf("%s -c '%s'", render(cmd.shell()), shellquote.Single(body.String()))
 }
 
-// isShellName reports whether s can be used as a shell variable name.
-func (cmd *Cmd) isShellName(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i, r := range s {
-		isLetter := r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z')
-		isDigit := r >= '0' && r <= '9'
-		if !isLetter && (i == 0 || !isDigit) {
-			return false
-		}
-	}
-	return true
-}
-
 // stripTrailingComment removes a trailing shell comment from a single line. a '#' starts a comment only
 // at the beginning of a word and outside quotes and substitutions, so ${VAR#prefix} and "fix #1" are preserved.
 // a line with unbalanced ones is left whole.
@@ -320,32 +305,39 @@ func (cmd *Cmd) scriptParts(inp string, register, env []string, render func(stri
 		buf.WriteString("\n")
 	}
 
+	var setvars strings.Builder
 	// each exported variable is printed as a setvar command to be captured by the caller
-	exported := []string{} // collect all exported variables to avoid duplicates in setvar output
-	if exports := cmd.exports(inp); len(exports) > 0 {
-		for _, expInfo := range exports {
-			// include SQ marker for single-quoted variables
-			if expInfo.singleQuoted {
-				buf.WriteString(fmt.Sprintf("echo \"setvar %s:SQ=${%s}\"\n", expInfo.key, expInfo.key))
-			} else {
-				buf.WriteString(fmt.Sprintf("echo setvar %s=${%s}\n", expInfo.key, expInfo.key))
-			}
-			exported = append(exported, expInfo.key)
-		}
+	exports := cmd.exports(inp)
+	exported := make([]string, 0, len(exports)) // collect all exported variables to avoid duplicates in setvar output
+	for _, expInfo := range exports {
+		setvars.WriteString(cmd.setvarLine(expInfo, render))
+		exported = append(exported, expInfo.key)
 	}
 
 	// each register variable is printed as a setvar command to be captured by the caller
-	if len(register) > 0 {
-		for _, v := range register {
-			if stringutils.Contains(v, exported) {
-				// if already exported, we don't need to print it again
-				continue
-			}
-			buf.WriteString(fmt.Sprintf("echo setvar %s=${%s}\n", v, v))
+	for _, v := range register {
+		if stringutils.Contains(v, exported) {
+			// if already exported, we don't need to print it again
+			continue
 		}
+		setvars.WriteString(cmd.setvarLine(exportInfo{key: v}, render))
 	}
 
-	return head.String() + envs.String(), render(buf.String())
+	return head.String() + envs.String(), render(buf.String()) + setvars.String()
+}
+
+// setvarLine returns the script line printing a variable for the caller, with the variables filled in.
+// a name with a value captured before is left to the shell, as text from a host would run if it was filled in.
+func (cmd *Cmd) setvarLine(v exportInfo, render func(string) string) string {
+	name, ref := v.key, "${"+v.key+"}"
+	if resolved := render(v.key); cmd.Captured[resolved] {
+		name, ref = resolved, "$"+resolved // fish can't read ${NAME}
+		render = func(s string) string { return s }
+	}
+	if v.singleQuoted { // include SQ marker for single-quoted variables
+		return render(fmt.Sprintf("echo \"setvar %s:SQ=%s\"\n", name, ref))
+	}
+	return render(fmt.Sprintf("echo setvar %s=%s\n", name, ref))
 }
 
 type exportInfo struct {
@@ -397,10 +389,6 @@ func (cmd *Cmd) hasShebang(inp string) bool {
 	return strings.HasPrefix(inp, "#!") // the kernel reads a shebang only at byte zero
 }
 
-// secretQuoter escapes a value for a double-quoted shell string, so "$" and "`" in a secret are not expanded.
-// a backtick closes the quote and is escaped outside it, since fish keeps a \` inside double quotes literally
-var secretQuoter = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\"\\`\"")
-
 // getSecrets returns a sorted list of secrets keys from the secrets slice (part of the command).
 // a key that is not a shell name is left out: "export a/b=..." stops a script, a bare "a/b=..."
 // runs as a command, and a key such as "TOKEN=prod" would export TOKEN.
@@ -408,11 +396,11 @@ var secretQuoter = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "$", `\$`, "`", "\"
 func (cmd *Cmd) getSecrets() []string {
 	secrets := []string{}
 	for _, k := range cmd.Options.Secrets {
-		if !cmd.isShellName(k) {
+		if !shellquote.IsName(k) {
 			continue
 		}
 		if v := cmd.Secrets[k]; v != "" {
-			secrets = append(secrets, k+`="`+secretQuoter.Replace(v)+`"`)
+			secrets = append(secrets, k+`="`+shellquote.Double(v)+`"`)
 		}
 	}
 	slices.Sort(secrets)
@@ -591,7 +579,7 @@ func (cmd *Cmd) validateSecretsFile() error {
 	}
 	seen := make(map[string]bool, len(sf.Vars))
 	for _, v := range sf.Vars {
-		if !cmd.isShellName(v.Name) {
+		if !shellquote.IsName(v.Name) {
 			return fmt.Errorf("secrets_file variable name %q is invalid", v.Name)
 		}
 		if seen[v.Name] {
